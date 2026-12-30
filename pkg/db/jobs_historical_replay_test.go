@@ -57,6 +57,7 @@ func TestHistoricalJobReplay(t *testing.T) {
 		{"cc5e14a", 26, 7, 23, 1},
 		{"7f6befa", 28, 21, 34, 4},
 		{"4a84f16", 29, 22, 34, 4},
+		{"27b4030", 30, 23, 34, 4},
 	} {
 		f := readJobHistory(t, tc.revision)
 		require.Equal(t, tc.version, f.Version)

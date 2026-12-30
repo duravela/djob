@@ -148,6 +148,9 @@ func jobReceiptPayloadBytes(j *JobResult) uint64 {
 		// These fields are absent on all pre-v27 runs.
 		if run.Control != nil {
 			size += uint64(len(run.Control.Handover))
+			if cb := run.Control.Callback; cb != nil {
+				size += uint64(len(cb.Subject) + len(cb.OperationID))
+			}
 		}
 		if run.Dependency != nil {
 			size += uint64(len(run.Dependency.Result)) + uint64(len(run.Dependency.Error))

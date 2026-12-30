@@ -514,14 +514,20 @@ func (c StateCommand) CommandVersion() uint32 {
 	return c.versionForEnvelope(CurrentCommandVersion)
 }
 
-// The same stamped fields have distinct semantics in v28, v29 and v30.
+// The same stamped fields have distinct semantics from v28 through v31.
 // Replay uses the replicated envelope. New proposals use the current rules.
 // A field that was unavailable to an older writer still raises the minimum.
 func (c StateCommand) versionForEnvelope(envelope uint32) uint32 {
 	if j := c.Job; j != nil {
+		if j.OperationHint != nil || j.Control != nil && (j.Control.Change.GrantCallback != nil || j.Control.Change.RevokeCallback) {
+			return JobCallbackCommandVersion
+		}
 		recovery := j.CompleteAction != nil && j.CompleteAction.SessionLost ||
 			j.ExpireLifecycle != nil && j.ExpireLifecycle.CheckClaimBudget
 		if recovery || !c.JobObservedAt.IsZero() || j.Lifecycle != nil || j.ExpireLifecycle != nil {
+			if envelope >= JobCallbackCommandVersion {
+				return JobCallbackCommandVersion
+			}
 			if envelope >= JobCoordinationCommandVersion {
 				return JobCoordinationCommandVersion
 			}

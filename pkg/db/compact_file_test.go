@@ -515,3 +515,26 @@ func TestFileCompactionPreservesConfigurationReceiptSweepAndRetry(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, ResourceBlocked, resource.State)
 }
+
+func TestJobObservationCompactionPreservesChanges(t *testing.T) {
+	h := newChannelHarness(t)
+	h.job("t", "", "job", "")
+	create := lifeLaunch("r")
+	create.JobObservedAt = h.at
+	h.ok(create)
+	h.ok(jc(JobCommand{Signal: &SignalJob{TenantID: "t", RunID: "r", EventID: "early", Key: "ready"}}))
+	revision := h.index
+	h.launch("t", "job", "other")
+	before := observeAt(t, h.db, "r", h.index, revision)
+	path := h.db.db.Path()
+	addCompactionSlack(t, h.db.db)
+	require.NoError(t, h.db.Close())
+	result, err := CompactFile(t.Context(), path, FileCompactionOptions{})
+	require.NoError(t, err)
+	require.True(t, result.Installed)
+	require.Equal(t, jobCallbackFormat, result.Format)
+	q, err := NewDB(path)
+	require.NoError(t, err)
+	defer q.Close()
+	require.Equal(t, before, observeAt(t, q, "r", h.index, revision))
+}

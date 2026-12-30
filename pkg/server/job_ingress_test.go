@@ -160,6 +160,7 @@ func TestJobIngressSharedAcrossTransportsAndRecovery(t *testing.T) {
 		"/api/jobs/v1/control":      fmt.Sprintf(`{"run_id":"r","command":%s,"change":{"pause":true}}`, meta),
 		"/api/jobs/v1/lifecycle":    `{"run_id":"r"}`,
 		"/api/jobs/v1/interaction":  `{"run_id":"r"}`,
+		"/api/jobs/v1/wait":         `{"run_id":"r"}`,
 	}
 	for path, data := range paths {
 		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+s.HTTPAddr()+path, strings.NewReader(data))

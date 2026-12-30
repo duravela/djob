@@ -8,13 +8,14 @@ import "time"
 // JobControlState is independent of the handler's checkpoint and the worker's
 // attempt. A nil control means revision zero, with normal tenant permissions.
 type JobControlState struct {
-	Revision       uint64    `json:"revision,string"`
-	PauseRequested bool      `json:"pause_requested"`
-	Controller     string    `json:"controller,omitempty"`
-	Handover       []byte    `json:"handover,omitempty"`
-	Phase          *JobPhase `json:"phase,omitempty"`
-	ChangedBy      string    `json:"changed_by"`
-	ChangedAt      time.Time `json:"changed_at"`
+	Callback       *OperationCallbackGrant `json:"callback,omitempty"`
+	Revision       uint64                  `json:"revision,string"`
+	PauseRequested bool                    `json:"pause_requested"`
+	Controller     string                  `json:"controller,omitempty"`
+	Handover       []byte                  `json:"handover,omitempty"`
+	Phase          *JobPhase               `json:"phase,omitempty"`
+	ChangedBy      string                  `json:"changed_by"`
+	ChangedAt      time.Time               `json:"changed_at"`
 }
 
 // JobPhase adds constraints for the next claim. Definition, group and binding
@@ -27,15 +28,17 @@ type JobPhase struct {
 // JobControlChange carries exactly one operation. Signals and cancellation
 // check the revision but do not change it. All other changes increment it.
 type JobControlChange struct {
-	ExpectedRevision uint64             `json:"expected_revision,string"`
-	Launch           *ControlledLaunch  `json:"launch,omitempty"`
-	Pause            bool               `json:"pause,omitempty"`
-	Resume           bool               `json:"resume,omitempty"`
-	Handover         *JobHandover       `json:"handover,omitempty"`
-	Phase            *JobPhase          `json:"phase,omitempty"`
-	Dependency       *DependencyRequest `json:"dependency,omitempty"`
-	Signal           *JobMessage        `json:"signal,omitempty"`
-	Cancel           *JobCancellation   `json:"cancel,omitempty"`
+	GrantCallback    *OperationCallbackTarget `json:"grant_callback,omitempty"`
+	RevokeCallback   bool                     `json:"revoke_callback,omitempty"`
+	ExpectedRevision uint64                   `json:"expected_revision,string"`
+	Launch           *ControlledLaunch        `json:"launch,omitempty"`
+	Pause            bool                     `json:"pause,omitempty"`
+	Resume           bool                     `json:"resume,omitempty"`
+	Handover         *JobHandover             `json:"handover,omitempty"`
+	Phase            *JobPhase                `json:"phase,omitempty"`
+	Dependency       *DependencyRequest       `json:"dependency,omitempty"`
+	Signal           *JobMessage              `json:"signal,omitempty"`
+	Cancel           *JobCancellation         `json:"cancel,omitempty"`
 	// OperatorCancel requires the tenant operator role and an audit reason.
 	OperatorCancel *JobCancellation `json:"operator_cancel,omitempty"`
 }

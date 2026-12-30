@@ -15,7 +15,7 @@ import (
 func (j *JobCommand) RecoveryWork() bool {
 	if j.Control != nil {
 		v := j.Control.Change
-		return (v.Cancel != nil || v.OperatorCancel != nil) && controlOperationCount(v) == 1
+		return (v.Cancel != nil || v.OperatorCancel != nil || v.RevokeCallback) && controlOperationCount(v) == 1
 	}
 	if j.Lifecycle != nil {
 		v := j.Lifecycle.Change

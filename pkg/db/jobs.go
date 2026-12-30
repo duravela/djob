@@ -217,6 +217,7 @@ type JobResolution struct {
 // operations. Exactly one member is set. All identities and timestamps are
 // chosen before proposing to Raft.
 type JobCommand struct {
+	OperationHint                *OperationHintJob                `json:",omitempty"`
 	Lifecycle                    *LifecycleJob                    `json:",omitempty"`
 	ExpireLifecycle              *ExpireJobLifecycle              `json:",omitempty"`
 	Control                      *ControlJob                      `json:",omitempty"`

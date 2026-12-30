@@ -63,24 +63,38 @@ func (h *Handle) Pause(ctx context.Context, req Request, rev uint64) error {
 	return h.Control(ctx, req, djob.JobControlChange{ExpectedRevision: rev, Pause: true})
 }
 
+func pauseObserved(status djob.JobStatus, revision, minRevision uint64, requested bool) (bool, error) {
+	if status.Terminal() {
+		return false, fmt.Errorf("job ended before pause was observed: %s", status)
+	}
+	if revision < minRevision {
+		return false, nil
+	}
+	if !requested {
+		return false, fmt.Errorf("pause is no longer pending")
+	}
+	return status == djob.JobPaused, nil
+}
+
 // AwaitPaused waits for an acknowledged pause at or beyond minRevision. A
 // superseding resume or terminal outcome ends the wait with an error.
 func (h *Handle) AwaitPaused(ctx context.Context, minRevision uint64) (djob.Interaction, error) {
-	return poll(ctx, func() (djob.Interaction, bool, error) {
+	return waitUntil(ctx, h, func(o *Observation) (djob.Interaction, bool, error) {
+		if o != nil {
+			// A lagging detail read must not undo an observed stop or resume.
+			if ready, err := pauseObserved(o.Status, o.ControlRevision, minRevision, o.PauseRequested); !ready || err != nil {
+				return djob.Interaction{}, false, err
+			}
+		}
 		v, err := h.Interaction(ctx)
 		if err != nil {
 			return v, false, err
 		}
-		if v.Status.Terminal() {
-			return v, false, fmt.Errorf("job ended before pause was observed: %s", v.Status)
-		}
-		if v.Control.Revision < minRevision {
+		if o != nil && (v.Control.Revision < o.ControlRevision || v.Step < o.Step) {
 			return v, false, nil
 		}
-		if !v.Control.PauseRequested {
-			return v, false, fmt.Errorf("pause is no longer pending")
-		}
-		return v, v.Status == djob.JobPaused, nil
+		ready, err := pauseObserved(v.Status, v.Control.Revision, minRevision, v.Control.PauseRequested)
+		return v, ready, err
 	})
 }
 
