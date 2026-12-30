@@ -52,8 +52,11 @@ func operationStep(t *testing.T, v *djob.View, want string, status djob.EffectSt
 			t.Fatalf("invalid operation reference %q", d.Input)
 		}
 	}
-	if d.Kind == djob.JobWait {
-		run.WaitKey, run.WakeAt = d.WaitKey, v.Now.Add(d.WaitFor)
+	if d.Kind == djob.JobWait || d.Kind == djob.JobWaitRelease {
+		if d.WaitFor != 0 || !d.WakeAt.After(v.Now) {
+			t.Fatalf("expected a future absolute wake time, got %+v", d)
+		}
+		run.WaitKey, run.WakeAt = d.WaitKey, d.WakeAt
 	}
 	return d
 }
@@ -63,19 +66,35 @@ func TestOperationPollDeadlineAndReconciliation(t *testing.T) {
 	if d := operationStep(t, &v, "submit", djob.EffectSucceeded, pendingReport); string(d.Input) != "job" {
 		t.Fatalf("submit input %q", d.Input)
 	}
-	if d := operationStep(t, &v, "wait", "", ""); d.WaitFor != 3*time.Second || d.WaitKey != OperationKey("export-17") {
+	if d := operationStep(t, &v, "wait", "", ""); !d.WakeAt.Equal(v.Now.Add(3*time.Second)) || d.WaitKey != OperationKey("export-17") {
 		t.Fatalf("incorrect wait %+v", d)
 	}
 	v.Now = v.Run.WakeAt
 	operationStep(t, &v, "poll", djob.EffectFailed, "")
 	operationStep(t, &v, "reconcile", djob.EffectSucceeded, pendingReport)
-	if d := operationStep(t, &v, "wait", "", ""); d.WaitFor != 2*time.Second {
+	if d := operationStep(t, &v, "wait", "", ""); !d.WakeAt.Equal(v.Run.CreatedAt.Add(5 * time.Second)) {
 		t.Fatalf("poll advanced deadline %+v", d)
 	}
 	v.Now = v.Run.WakeAt
 	operationStep(t, &v, "reconcile", djob.EffectSucceeded, pendingReport)
 	if d := operationStep(t, &v, "complete", "", ""); d.Status != djob.JobUnknown {
 		t.Fatalf("deadline implied a known outcome %+v", d)
+	}
+}
+
+func TestOperationReleaseTimersAccountForSubmissionTime(t *testing.T) {
+	for _, poll := range []time.Duration{0, time.Second, time.Minute} {
+		v := operationView(t, OperationInput{Timeout: 5 * time.Second, PollInterval: poll, ReleaseOnWait: true})
+		operationStep(t, &v, "submit", djob.EffectSucceeded, pendingReport)
+		v.Now = v.Now.Add(3 * time.Second)
+		d := operationStep(t, &v, string(djob.JobWaitRelease), "", "")
+		want := v.Run.CreatedAt.Add(5 * time.Second)
+		if poll == time.Second {
+			want = v.Now.Add(poll)
+		}
+		if !d.WakeAt.Equal(want) {
+			t.Fatalf("poll interval %s: got wake %s, want %s", poll, d.WakeAt, want)
+		}
 	}
 }
 

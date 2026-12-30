@@ -225,13 +225,14 @@ func (s OperationState) observe(v djob.View, cfg OperationInput) djob.Decision {
 	if s.Phase == "cancel" {
 		return s.action("reconcile")
 	}
-	delay := s.Deadline.Sub(v.Now)
-	if cfg.PollInterval > 0 {
-		delay = min(delay, cfg.PollInterval)
+	// Driver cleanup before a wait consumes part of this interval.
+	wakeAt := s.Deadline
+	if poll := v.Now.Add(cfg.PollInterval); cfg.PollInterval > 0 && poll.Before(wakeAt) {
+		wakeAt = poll
 	}
 	kind := djob.JobWait
 	if cfg.ReleaseOnWait {
 		kind = djob.JobWaitRelease
 	}
-	return s.decision("wait", djob.Decision{Kind: kind, WaitKey: OperationKey(s.ID), WaitFor: delay})
+	return s.decision("wait", djob.Decision{Kind: kind, WaitKey: OperationKey(s.ID), WakeAt: wakeAt})
 }

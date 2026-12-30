@@ -205,3 +205,112 @@ func TestInteractiveReleaseWaitSkipsOnlyConsumedEventAndKeepsLegacyDecisionInval
 	require.NoError(t, err)
 	require.Equal(t, "xyz", v.Event.ID)
 }
+
+func TestInteractiveRepeatWaitExcludesConsumedSignal(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		name := "unowned"
+		if held {
+			name = "held"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newChannelHarness(t)
+			if held {
+				h.job("t", "group", "job", "", "slot")
+			} else {
+				h.job("t", "", "job", "")
+			}
+			h.ok(interactiveChange("owner", djob.JobControlChange{
+				Launch: &djob.ControlledLaunch{DefinitionID: "job", DefinitionRevision: 1},
+			}))
+			signal := func(id string) {
+				h.ok(interactiveChange("owner", djob.JobControlChange{
+					ExpectedRevision: 1, Signal: &djob.JobMessage{EventID: id, Key: "next"},
+				}))
+			}
+			owner := h.claimJob("t", "r", "initial")
+			wait := func(step uint64, id string) *JobRun {
+				if !held && step != 0 {
+					owner = h.claimJob("t", "r", id)
+				}
+				return h.ok(jc(JobCommand{Advance: &AdvanceJob{
+					JobOwner: owner, ExpectedStep: step, Kind: JobWait, WaitKey: "next", EventID: id,
+				}})).Job.Run
+			}
+			wait(0, "")
+			signal("one")
+			run := wait(1, "one")
+			require.Equal(t, JobWaiting, run.Status)
+			require.Equal(t, held, run.OwnerID != "")
+			restoreDependencyState(t, h)
+			view, err := h.db.GetJobView("t", "r")
+			require.NoError(t, err)
+			require.Nil(t, view.Event)
+			require.Equal(t, JobWaiting, view.Run.Status)
+			signal("two")
+			signal("xyz")
+			run = wait(2, "two")
+			if held {
+				require.Equal(t, JobRunning, run.Status)
+			} else {
+				require.Equal(t, JobReady, run.Status)
+			}
+			view, err = h.db.GetJobView("t", "r")
+			require.NoError(t, err)
+			require.NotNil(t, view.Event)
+			require.Equal(t, "xyz", view.Event.ID)
+		})
+	}
+}
+
+func TestInteractiveRepeatWaitRetainsLegacyReplay(t *testing.T) {
+	// No control record or release decision exists in a pre-v27 history.
+	// Keep the old v8 receipt even for a repeated key whose only event was
+	// consumed by the same command.
+	h := newChannelHarness(t)
+	h.job("t", "", "job", "")
+	h.launch("t", "job", "r")
+	owner := h.claimJob("t", "r", "first")
+	h.ok(jc(JobCommand{Advance: &AdvanceJob{JobOwner: owner, Kind: JobWait, WaitKey: "key"}}))
+	h.ok(jc(JobCommand{Signal: &SignalJob{TenantID: "t", RunID: "r", Key: "key", EventID: "one"}}))
+	owner = h.claimJob("t", "r", "second")
+	repeat := jc(JobCommand{Advance: &AdvanceJob{JobOwner: owner, ExpectedStep: 1, Kind: JobWait, WaitKey: "key", EventID: "one"}})
+	repeat.RequestID = "legacy-repeat"
+	require.Equal(t, JobCommandVersion, repeat.CommandVersion())
+	original := h.ok(repeat)
+	require.Equal(t, JobReady, original.Job.Run.Status)
+	restoreDependencyState(t, h)
+	require.Equal(t, original, h.ok(repeat))
+}
+
+func TestInteractivePausedQuotaStillAllowsRecoveryAndOtherTenants(t *testing.T) {
+	h := newChannelHarness(t)
+	h.job("t", "", "job", "")
+	h.job("other", "", "job", "")
+	h.limits(JobLimits{TenantID: "t", MaxPendingRuns: 1, MaxInboxEvents: 1, MaxInboxBytes: 4})
+	launch := djob.JobControlChange{Launch: &djob.ControlledLaunch{
+		DefinitionID: "job", DefinitionRevision: 1, Paused: true,
+	}}
+	h.ok(interactiveChange("owner", launch))
+	signal := func(id string) StateCommand {
+		return interactiveChange("owner", djob.JobControlChange{
+			ExpectedRevision: 1, Signal: &djob.JobMessage{EventID: id, Key: "next", Data: []byte("data")},
+		})
+	}
+	h.ok(signal("one"))
+	restoreDependencyState(t, h)
+	h.ok(signal("one")) // Same event, distinct request. No second charge.
+	h.reject(signal("two"), "quota_exceeded")
+	another := dependencyChange("another", launch)
+	h.reject(another, "quota_exceeded")
+	require.Equal(t, JobUsage{TenantID: "t", PendingRuns: 1, StoredRuns: 1, InboxEvents: 1, InboxBytes: 4}, h.usage("t"))
+
+	h.launch("other", "job", "r")
+	owner := h.claimJob("other", "r", "attempt")
+	h.ok(jc(JobCommand{Advance: &AdvanceJob{JobOwner: owner, Kind: JobComplete, Status: JobSucceeded, Quiescent: true}}))
+	cancelled := h.ok(interactiveChange("operator", djob.JobControlChange{
+		ExpectedRevision: 1, OperatorCancel: &djob.JobCancellation{Reason: "abandoned session"},
+	})).Job.Run
+	require.Equal(t, JobCancelled, cancelled.Status)
+	require.Equal(t, JobUsage{TenantID: "t", StoredRuns: 1, InboxEvents: 1, InboxBytes: 4}, h.usage("t"))
+	require.Equal(t, JobPaused, h.ok(another).Job.Run.Status)
+}

@@ -339,12 +339,13 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c AdvanceJob, r *JobR
 				return err
 			}
 		}
-		// The consumed event is still in Bolt until the staged writes commit.
-		// Exclude it on new release waits, retaining v8 replay behavior.
+		// The consumed signal is still in Bolt until staged writes commit.
+		// Only v27 can create control state, spawn a child or release a wait.
+		// Preserve the original outcome when replaying legacy v8 runs.
 		consumed := ""
 		// A child completion with the same ID as a queued inbox message
 		// has an empty previous wait key and cannot consume that message.
-		if c.ReleaseOnWait && before.WaitKey != "" {
+		if before.WaitKey != "" && (c.ReleaseOnWait || before.Control != nil || before.ParentID != "") {
 			consumed = c.EventID
 		}
 		event, err := nextJobEventExcept(tx, run, consumed)

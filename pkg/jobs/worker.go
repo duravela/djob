@@ -367,7 +367,7 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 			return Result{Run: run}, ErrOwnershipLost
 		}
 		for range 2 {
-			result, err := e.advance(run, event, d, quiet)
+			result, err := e.advance(run, event, d, quiet, time.Time{})
 			if err == nil {
 				return Result{Run: result.Job.Run}, nil
 			}
@@ -460,7 +460,10 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 			}
 			continue
 		}
-		if run.Status == db.JobPaused || run.Status == db.JobWaiting && view.Event == nil && (run.WakeAt.IsZero() || time.Now().Before(run.WakeAt)) {
+		// A controller's clock can mark a resumed timer ready before the
+		// worker's clock reaches WakeAt. Only a matching event can wake it early.
+		waiting := run.Status == db.JobWaiting || !run.WakeAt.IsZero()
+		if run.Status == db.JobPaused || waiting && view.Event == nil && (run.WakeAt.IsZero() || time.Now().Before(run.WakeAt)) {
 			select {
 			case <-e.work.Done():
 			case <-time.After(w.cfg.PollInterval):
@@ -468,10 +471,11 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 			continue
 		}
 		if decisions >= w.cfg.MaxDecisions {
-			return finish(run, Decision{Kind: db.JobComplete, State: run.State, Status: db.JobFailed, Error: "decision budget exhausted"}, view.Event)
+			return finish(run, decisionLimit(run), view.Event)
 		}
 		decisions++
-		decision, nextErr := handler(View{Run: executionRun(*run), Event: view.Event, Now: time.Now().UTC()})
+		input := View{Run: executionRun(*run), Event: view.Event, Now: time.Now().UTC()}
+		decision, nextErr := handler(input)
 		if errors.Is(nextErr, ErrHandlerUnavailable) {
 			// Reuse the interruption path: pure work can yield; any held
 			// physical authority retains conservative unknown semantics.
@@ -493,7 +497,7 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 				return finish(run, Decision{Kind: db.JobComplete, State: run.State, Status: db.JobUnknown, Error: cleanupErr.Error()}, view.Event)
 			}
 		}
-		result, err := e.advance(run, view.Event, decision, release)
+		result, err := e.advance(run, view.Event, decision, release, input.Now)
 		if err != nil {
 			var rejection *db.CommandRejection
 			if errors.As(err, &rejection) && (rejection.Code == "cancel_requested" || rejection.Code == "pause_requested") {
@@ -575,7 +579,7 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 	}
 }
 
-func (e *execution) advance(run *db.JobRun, event *db.JobEvent, d Decision, quiet bool) (db.StateResult, error) {
+func (e *execution) advance(run *db.JobRun, event *db.JobEvent, d Decision, quiet bool, viewTime time.Time) (db.StateResult, error) {
 	if d.WaitFor < 0 || (d.WaitFor != 0 && ((d.Kind != db.JobWait && d.Kind != db.JobWaitRelease) || !d.WakeAt.IsZero())) {
 		return db.StateResult{}, fmt.Errorf("relative wait duration must be positive and exclude an absolute deadline")
 	}
@@ -586,6 +590,10 @@ func (e *execution) advance(run *db.JobRun, event *db.JobEvent, d Decision, quie
 		}
 		if d.WaitFor != 0 {
 			c.WakeAt = at.Add(d.WaitFor)
+		} else if c.Kind == db.JobWait && d.WakeAt.After(viewTime) && !d.WakeAt.After(at) {
+			// A timer valid at the handler's decision can elapse during cleanup.
+			// Commit the release with the earliest future time the FSM accepts.
+			c.WakeAt = at.Add(time.Nanosecond)
 		}
 		if event != nil {
 			c.EventID = event.ID

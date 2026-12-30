@@ -149,6 +149,8 @@ A paused run still occupies pending capacity and remains visible to release
 and recovery checks. A retained session occupies a renewing worker. Timers
 continue to age. Incoming signals can queue while paused. Resuming never
 resets a deadline, consumes an event by itself or authorizes another action.
+If the controller clock is ahead, the worker still waits for the original
+timer on its own clock unless a matching event arrives first.
 Worker shutdown, lease expiry and cleanup failure retain the existing
 conservative outcomes.
 
@@ -166,6 +168,36 @@ with independent evidence. Resolve blocked resources separately with their
 current epoch and proof of quiescence. Never infer remote cancellation,
 success or safe repetition from a local timeout.
 
+## Operating limits
+
+**A healthy worker can renew a paused reservation indefinitely.** An
+unowned pause can persist indefinitely too. No handler executes while
+paused. The conversation idle timeout and operation deadline take effect
+when the handler runs again. Each renewal writes a durable receipt and
+changes `LastTransition`, even when the job has made no progress.
+
+| Existing control | What it bounds | What can still grow |
+| --- | --- | --- |
+| Tenant and group `MaxRunning` | Concurrent claims, including held sessions | Time per claim, parked runs |
+| Tenant `MaxPendingRuns` and `MaxStoredRuns` | Pending work including pauses and unresolved outcomes, and total retained runs respectively | Attempts, actions and receipts per run |
+| Inbox and activation limits | Retained record counts and payload bytes, including consumed events until cleanup | Other history, database and log bytes |
+| Worker `MaxDecisions` | Handler calls in one attempt | Work across releases and claims, time in a wait |
+
+Set finite [tenant limits](../../../pkg/db/jobs_limits.go) before admitting
+shared workloads. Zero leaves those limits open. Lowering a limit stops
+further growth in that metric and allows settlement and cleanup. Use a
+trigger and finite runs for recurring work. For a long export, use
+callbacks and a deadline. Release resources between observations only
+when the provider can continue safely without exclusivity.
+
+Monitor the age of open runs, pauses and held reservations separately.
+Inspect the attempt start time and control change history when assessing
+an idle session. Use the cancellation and resolution procedures above
+for abandoned work. The current engine has no operator-enforced run
+lifetime, cumulative work budget or per-tenant receipt byte ceiling.
+Protect ingress separately, including reads and signals, and preserve
+capacity for cancellation, result recording, reconciliation and cleanup.
+
 ## Choose a resource boundary
 
 A claim always acquires the complete sorted union of the pinned definition,
@@ -181,6 +213,12 @@ quiesces and closes its driver before proposing the checkpoint. The engine
 then releases the entire reservation, ends the attempt and returns its
 concurrency slot atomically. Cleanup failure blocks reuse. If a callback
 is already queued, the next worker must still claim fresh epochs.
+
+For a controlled run, a spawned child or a release wait, a handler can
+consume one signal and wait again on the same key. Only another queued
+signal can wake that wait immediately. Use a fresh key per turn for
+ordinary legacy waits. Their original replay semantics can mark a run
+ready when its only matching event has just been consumed.
 
 ## Dependency and notification contract
 
@@ -204,6 +242,11 @@ each waiting parent's slot in the same transaction. An unknown child stays
 unresolved until operator resolution. Completion survives child purge and
 does not need free inbox capacity. The handler must check the outcome before
 acting. Waiting for completion alone imposes no business rule about success.
+
+Keep the child result small. Remote workers allow 1 MiB **combined** for
+decision state, action input and result. In this example the child returns
+a short export reference that leaves room for the publication checkpoint.
+Transfer large exports separately through the authorized driver.
 
 ```go
 child, err := djob.DecodeJobDependency(view.Event)

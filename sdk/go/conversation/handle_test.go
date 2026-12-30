@@ -59,6 +59,33 @@ func TestAwaitReturnsTerminalOutcomesAcrossReplicaLag(t *testing.T) {
 	}
 }
 
+func TestAwaitDoesNotRegressAfterResolution(t *testing.T) {
+	const snapshot = `{"reference":{"kind":"RUN","tenant_id":"t","id":"r"},"run":{"id":"r","definition":{"id":"d","revision":"1"},"summary":%t,"step":"%d","status":%q,"result":%q}}`
+	var reads atomic.Int32
+	h := handleFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch reads.Add(1) {
+		case 1:
+			// The first summary already includes the operator's resolution.
+			fmt.Fprintf(w, snapshot, true, 4, "succeeded", "")
+		case 2, 4:
+			fmt.Fprintf(w, snapshot, false, 3, "unknown", "")
+		case 3, 5:
+			// Even a full poll on stale replicas must not lower the observed step.
+			fmt.Fprintf(w, snapshot, true, 3, "unknown", "")
+		case 6:
+			fmt.Fprintf(w, snapshot, false, 4, "succeeded", "ZGF0YQ==")
+		default:
+			http.Error(w, "too many reads", 500)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	got, err := h.Await(ctx)
+	if err != nil || got.Step != 4 || got.Status != djob.JobSucceeded || string(got.Result) != "data" || got.Summary {
+		t.Fatalf("Await returned %+v, %v", got, err)
+	}
+}
+
 func TestAwaitReplyDoesNotConfuseAuthorizationWithAnOutcome(t *testing.T) {
 	var reads atomic.Int32
 	h := handleFixture(t, func(w http.ResponseWriter, r *http.Request) {

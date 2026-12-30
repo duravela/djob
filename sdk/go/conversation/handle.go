@@ -113,14 +113,17 @@ func (h *Handle) snapshot(ctx context.Context, summary bool) (Snapshot, error) {
 // unknown outcomes. Check Status before using Result. Errors stop the wait
 // without mutating the job. Callers should supply a context with a deadline.
 func (h *Handle) Await(ctx context.Context) (Snapshot, error) {
+	var minStep uint64
 	return poll(ctx, func() (Snapshot, bool, error) {
 		s, err := h.Status(ctx)
+		minStep = max(minStep, s.Step)
 		if err != nil || !s.Status.Terminal() {
 			return Snapshot{}, false, err
 		}
-		// A second read may reach a different, lagging replica.
+		// Resolution advances the step. A lagging replica can still report
+		// the earlier terminal unknown, even across consecutive polls.
 		s, err = h.Inspect(ctx)
-		return s, s.Status.Terminal(), err
+		return s, s.Status.Terminal() && s.Step >= minStep, err
 	})
 }
 
