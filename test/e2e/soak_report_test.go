@@ -41,6 +41,7 @@ type soakProcess struct {
 }
 
 type soakReport struct {
+	IngressRetries        int `json:"maintenance_ingress_retry_attempts"`
 	MutationMaxAttempts   int `json:"uncertain_acknowledgement_max_attempts"`
 	RetriedMutationCalls  int `json:"retried_uncertain_mutation_calls"`
 	MutationRetries       int `json:"uncertain_mutation_retry_attempts"`

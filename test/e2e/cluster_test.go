@@ -287,13 +287,14 @@ func (h *harness) call(i int, method, path, actor string, body any) (int, object
 	if err != nil {
 		return 0, nil, err
 	}
-	return h.callBytes(h.ctx, i, method, path, actor, data)
+	code, result, _, err := h.callBytes(h.ctx, i, method, path, actor, data)
+	return code, result, err
 }
 
-func (h *harness) callBytes(ctx context.Context, i int, method, path, actor string, data []byte) (int, object, error) {
+func (h *harness) callBytes(ctx context.Context, i int, method, path, actor string, data []byte) (int, object, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, method, h.urls[i]+path, bytes.NewReader(data))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if actor != "" {
@@ -301,12 +302,12 @@ func (h *harness) callBytes(ctx context.Context, i int, method, path, actor stri
 	}
 	response, err := h.client.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	defer response.Body.Close()
 	var result object
 	err = json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(&result)
-	return response.StatusCode, result, err
+	return response.StatusCode, result, response.Header, err
 }
 
 func (h *harness) request(i int, method, path, actor string, body any, want int) object {

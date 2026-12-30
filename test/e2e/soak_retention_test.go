@@ -103,7 +103,10 @@ func (h *harness) soakMaintenance(report *soakReport, tenant, operation string, 
 		at = floor
 	}
 	meta["at"] = at.Format(time.RFC3339Nano)
-	report.requestMutation(0, "platform", object{"tenant_id": tenant, "command": meta, operation: value})
+	code, result, err := report.callSoakMutation(0, "platform", object{"tenant_id": tenant, "command": meta, operation: value}, true)
+	if err != nil || code != 200 {
+		h.t.Fatalf("maintenance %s: status %d, error %v, result %v", operation, code, err, result)
+	}
 }
 
 type soakReplay struct {
