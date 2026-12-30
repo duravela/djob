@@ -46,7 +46,7 @@ Reuse the full request and event identity when retrying a lost acknowledgement. 
 
 ### Delegating an operation hint
 
-A controller can go offline after delegating one controlled, lifecycle-governed `operation/1` run to a tenant callback subject for notifications. The controller must first observe the operation wait. The replicated check matches the provider ID to the successful first `submit` receipt, pinned payload, pending report, checkpoint, key and absolute deadline. An unconfirmed submission, a lost session or an ID supplied solely by a worker or webhook cannot establish a grant. For legacy runs, [adopt a lifecycle](../conversation/LIFECYCLES.md#upgrade-and-recovery) first.
+A controller can go offline after delegating one controlled, lifecycle-governed `operation/1` run to a tenant `operation_hint` subject for notifications. The controller must first observe the operation wait. The replicated check matches the provider ID to the successful first `submit` receipt, pinned payload, pending report, checkpoint, key and absolute deadline. An unconfirmed submission, a lost session or an ID supplied solely by a worker or webhook cannot establish a grant. For legacy runs, [adopt a lifecycle](../conversation/LIFECYCLES.md#upgrade-and-recovery) first.
 
 For example, the controller sees revision 1 and provider ID `export-17` on run `report-42`. It submits the first change with a fresh request ID and timestamp.
 
@@ -54,7 +54,13 @@ For example, the controller sees revision 1 and provider ID `export-17` on run `
 err := job.GrantOperationCallback(ctx, grantRequest, 1, "export-17", "reports/callback")
 ```
 
-On success, the grant revision is 2. A reader can inspect `job.Interaction(ctx)` and its `Control.Callback` field. Give the adapter the tenant, run ID, operation ID and grant revision through a trusted channel. Keep tokens out of the run. Configure the adapter with a credential for the named tenant subject in the `callback` role. Authenticate provider notifications at the adapter and give each notification a stable event ID. The adapter can send a hint without reading the run or attaching a handle.
+On success, the grant revision is 2. A reader can inspect `job.Interaction(ctx)` and its `Control.Callback` field. Give the adapter the tenant, run ID, operation ID and grant revision through a trusted channel. Keep tokens out of the run. Configure the adapter with a dedicated credential for the named subject. For example, the following entry belongs in the controller's `credentials` array. Replace the placeholder with a fresh API token on all controllers.
+
+```json
+{"tenant_id":"reports","subject":"reports/callback","role":"operation_hint","token":"<replace-with-provider-adapter-token>"}
+```
+
+The `operation_hint` role can only deliver delegated hints. The existing `callback` role can signal ordinary jobs and cannot use this endpoint. Keep those credentials separate. Authenticate provider notifications at the adapter and give each notification a stable event ID. The adapter can send a hint without reading the run or attaching a handle.
 
 ```go
 err := adapter.HintOperation(ctx, notifyRequest, "report-42", "export-17", 2, "provider-event-8")
@@ -65,7 +71,7 @@ The same request over HTTPS uses the authenticated Jobs service.
 ```http
 POST /api/jobs/v1/operation/hint
 Content-Type: application/json
-Authorization: Bearer <tenant-callback>
+Authorization: Bearer <tenant-operation-hint-token>
 
 {"tenant_id":"reports","run_id":"report-42","operation_id":"export-17",
  "grant_revision":"2","event_id":"provider-event-8",

@@ -20,8 +20,8 @@ func (s *jobsServer) jobOperationHintHTTP(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, err)
 		return
 	}
-	if p.role != APICallback {
-		writeAPIError(w, status.Error(codes.PermissionDenied, "operation hint requires a tenant callback credential"))
+	if p.role != APIOperationHint {
+		writeAPIError(w, status.Error(codes.PermissionDenied, "operation hint requires a tenant operation_hint credential"))
 		return
 	}
 	var q struct {
@@ -36,7 +36,7 @@ func (s *jobsServer) jobOperationHintHTTP(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, err)
 		return
 	}
-	q.TenantID, err = jobScope(p, q.TenantID, APIWriter, false, false, true, false)
+	q.TenantID, err = jobScope(p, q.TenantID, APIOperationHint, false, false, false, false)
 	if err != nil {
 		writeAPIError(w, err)
 		return

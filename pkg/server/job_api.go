@@ -89,7 +89,13 @@ func jobScope(p *apiCredential, tenant string, role APIRole, platform, global, c
 	if p.role == APIWorker || p.role == APIMonitor {
 		return denied()
 	}
-	if p.role == APICallback {
+	// Only this specific role can deliver operation hints. The existing
+	// callback role can signal ordinary jobs and remains independent.
+	if p.role == APIOperationHint || role == APIOperationHint {
+		if p.role != role || p.tenantID == "" {
+			return denied()
+		}
+	} else if p.role == APICallback {
 		if !callback {
 			return denied()
 		}

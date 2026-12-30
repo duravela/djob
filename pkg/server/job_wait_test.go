@@ -106,7 +106,7 @@ func TestJobWaitCursorAndScope(t *testing.T) {
 	} {
 		require.Equal(t, 400, call(body).Code, body)
 	}
-	for _, actor := range []string{"alpha/callback", "alpha/producer", "beta/reader"} {
+	for _, actor := range []string{"alpha/callback", "alpha/operation_hint", "alpha/producer", "beta/reader"} {
 		require.Equal(t, 403, callWait(t.Context(), h, actor, `{"tenant_id":"alpha","run_id":"r"}`).Code)
 	}
 	require.Equal(t, 401, callWait(t.Context(), h, "", waitBody(o.Cursor)).Code)

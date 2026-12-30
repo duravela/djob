@@ -127,7 +127,7 @@ func TestOfflineOperationAcrossLeaderLoss(t *testing.T) {
 		v, err := h.Interaction(ctx)
 		require.NoError(t, err)
 		require.False(t, v.OwnerPresent)
-		require.NoError(t, h.GrantOperationCallback(ctx, req("delegate"), state.ControlRevision, "export-17", "alpha/callback"))
+		require.NoError(t, h.GrantOperationCallback(ctx, req("delegate"), state.ControlRevision, "export-17", "alpha/operation_hint"))
 		granted, err := h.WaitForChange(ctx, state.Cursor)
 		require.NoError(t, err)
 		require.EqualValues(t, 2, granted.ControlRevision)
@@ -142,7 +142,7 @@ func TestOfflineOperationAcrossLeaderLoss(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("second tenant could not use released resource")
 	}
-	provider := api(next, "callback")
+	provider := api(next, "operation_hint")
 	hint := req("notification")
 	for _, request := range []conversation.Request{hint, hint, req("redelivery")} {
 		require.NoError(t, provider.HintOperation(ctx, request, "report", "export-17", 2, "provider-event"))

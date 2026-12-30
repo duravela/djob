@@ -134,12 +134,12 @@ An identical request can still return its original acknowledgement after
 a transfer. New commands by the former controller are refused.
 
 For a controlled, governed `operation/1` wait, a controller may name one
-tenant callback subject using `GrantOperationCallback`. The control change
+tenant `operation_hint` subject using `GrantOperationCallback`. The control change
 is `{"expected_revision":"1","grant_callback":{"subject":"reports/callback","operation_id":"export-17"}}`.
 An authenticated callback adapter uses the resulting grant revision with
 [`HintOperation`](../handlers/OPERATIONS.md#delegating-an-operation-hint).
 The subject is a name, as for handover. Authentication and the tenant
-callback role are checked on each delivery. This grant gives no read,
+`operation_hint` role are checked on each delivery. This grant gives no read,
 signal, result, cancellation or control authority. To revoke, submit
 `{"expected_revision":"2","revoke_callback":true}` using the current
 control revision. Grant and revoke increment that revision. Handover

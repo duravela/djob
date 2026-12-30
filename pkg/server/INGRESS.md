@@ -35,7 +35,9 @@ limit, rounded down with minima of one call, one request per second and
 - Writer cancellation stops an abandoned run.
 - Operator recovery covers cancellation, lifecycle revocation, resolution,
   purge, compaction and worker administration that reduces capacity.
-- A credential scoped to callbacks can deliver completion hints.
+- The callback lane serves ordinary signals from the `callback` role and
+  delegated notifications from the separate `operation_hint` role. Both
+  require a tenant. Only the latter can call the operation hint endpoint.
 
 For example, the default member can admit up to 128 ordinary calls and 16
 in each reserved class at the same time. Worker lease renewals, result

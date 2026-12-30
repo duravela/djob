@@ -22,13 +22,14 @@ import (
 type APIRole string
 
 const (
-	APIReader   APIRole = "reader"
-	APIWriter   APIRole = "writer"
-	APIOperator APIRole = "operator"
-	APICallback APIRole = "callback"
-	APIProducer APIRole = "producer"
-	APIWorker   APIRole = "worker"
-	APIMonitor  APIRole = "monitor" // Global metrics only; grants no job or recovery access.
+	APIReader        APIRole = "reader"
+	APIWriter        APIRole = "writer"
+	APIOperator      APIRole = "operator"
+	APICallback      APIRole = "callback"
+	APIOperationHint APIRole = "operation_hint" // Delegated reconciliation only.
+	APIProducer      APIRole = "producer"
+	APIWorker        APIRole = "worker"
+	APIMonitor       APIRole = "monitor" // Global metrics only; grants no job or recovery access.
 )
 
 // APICredential binds a secret to a stable audit identity. Multiple tokens may
@@ -73,7 +74,7 @@ func roleLevel(role APIRole) int {
 	switch role {
 	case APIReader:
 		return 1
-	case APICallback, APIProducer, APIWorker, APIMonitor:
+	case APICallback, APIOperationHint, APIProducer, APIWorker, APIMonitor:
 		return 1 // Restricted roles are checked explicitly by the relevant service.
 	case APIWriter:
 		return 2
@@ -102,13 +103,13 @@ func newAPIAuthorizer(cfg *APIAuthConfig) (*apiAuthorizer, error) {
 			}
 		}
 		if roleLevel(c.Role) == 0 {
-			return nil, fmt.Errorf("API credential %d requires role reader, writer, operator, callback, producer, worker, or monitor", i)
+			return nil, fmt.Errorf("API credential %d requires role reader, writer, operator, callback, operation_hint, producer, worker, or monitor", i)
 		}
 		if c.TenantID != "" && (len(c.TenantID) > 256 || strings.TrimSpace(c.TenantID) == "" || !utf8.ValidString(c.TenantID)) {
 			return nil, fmt.Errorf("API credential %d has an invalid tenant_id", i)
 		}
-		if c.Role == APICallback && c.TenantID == "" {
-			return nil, fmt.Errorf("API callback credential %d requires a tenant_id", i)
+		if (c.Role == APICallback || c.Role == APIOperationHint) && c.TenantID == "" {
+			return nil, fmt.Errorf("API %s credential %d requires a tenant_id", c.Role, i)
 		}
 		if c.Role == APIWorker && c.TenantID == "" {
 			return nil, fmt.Errorf("API worker credential %d requires a tenant_id", i)
@@ -209,7 +210,7 @@ func (s *schedulerServer) authorize(ctx context.Context, required APIRole) (stri
 		}
 		return "", status.Error(codes.PermissionDenied, "credential does not permit this operation")
 	}
-	if principal.tenantID != "" || principal.role == APICallback {
+	if principal.tenantID != "" || principal.role == APICallback || principal.role == APIOperationHint {
 		return "", status.Error(codes.PermissionDenied, "tenant credentials cannot access legacy global APIs")
 	}
 	if roleLevel(principal.role) < roleLevel(required) {

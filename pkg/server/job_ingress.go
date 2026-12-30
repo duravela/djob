@@ -313,7 +313,7 @@ func (s *jobsServer) admitJobRequest(ctx context.Context, p *apiCredential, tena
 	}
 	lane := s.ingress.ordinary
 	switch {
-	case p.role == APICallback:
+	case p.role == APICallback || p.role == APIOperationHint:
 		lane = s.ingress.callback
 	case recovery && p.role == APIOperator:
 		lane = s.ingress.recovery

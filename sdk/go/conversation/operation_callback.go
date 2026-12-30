@@ -29,7 +29,7 @@ func (h *Handle) RevokeOperationCallback(ctx context.Context, req Request, rev u
 	return h.Control(ctx, req, djob.JobControlChange{ExpectedRevision: rev, RevokeCallback: true})
 }
 
-// HintOperation delivers an empty notification using a tenant callback
+// HintOperation delivers an empty notification using a tenant operation_hint
 // credential. It needs no read or writer access. Reuse the same request and
 // stable provider event ID on retry. An acknowledgement is not an outcome.
 func (c *Client) HintOperation(ctx context.Context, req Request, runID, operationID string, grantRevision uint64, eventID string) error {

@@ -40,6 +40,11 @@ including an early finish. Keep that credential with trusted callers. A
 callback cannot read replies. A reader can inspect records and a writer can
 also launch, signal and cancel.
 
+For provider notifications on controlled operations, provision a separate
+tenant credential with the [`operation_hint` role](../handlers/OPERATIONS.md#delegating-an-operation-hint).
+It can only deliver delegated notifications. It cannot send commands, even
+to an ordinary job in the same tenant.
+
 ## Drive a run
 
 The snippets use `github.com/duravela/djob/sdk/go` as `djob`, its
