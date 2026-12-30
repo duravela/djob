@@ -69,6 +69,16 @@ In the [shared bus test](pkg/jobs/worker_test.go), two tenants use the same bus.
 
 Holding the reservation costs capacity. It also explains why I care about the duration of a whole conversation when sizing a deployment. Timing the individual requests misses the wait in the middle.
 
+## Let a caller choose the next command
+
+An agent or application can start a `conversation/1` job, select a meter, inspect the reply and choose which register to read. The [Go client](sdk/go/conversation/README.md) addresses each command by run and turn. The worker keeps the gateway reservation while the caller decides. A caller that disconnects can retrieve the first reply by turn number.
+
+The [integration test](pkg/server/job_conversation_test.go) uses the authenticated Jobs API and a simulated gateway. A second tenant tries to use the same bus in the gap between commands. Its job gets the bus after the conversation ends. A separate test races two callers for one turn and counts the requests received by an HTTP service.
+
+```sh
+go test -race -count=1 -v ./pkg/server ./pkg/jobs -run '^TestConversation'
+```
+
 ## What survives a failure
 
 The action, the job and the resource each have their own state. The first two cases below are the reason I find that useful.
