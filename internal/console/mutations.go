@@ -232,6 +232,11 @@ func (s *Server) commit(w http.ResponseWriter, r *http.Request, sess *session) {
 		matches := false
 		if p.Endpoint == "legacy/ResolveChannel" || p.Endpoint == "legacy/ExpireChannel" {
 			matches = gatewayAcknowledgementMatches(p, response.body)
+		} else if p.Endpoint == "lifecycle/change" {
+			matches = lifecycleAcknowledgementMatches(p, response.body)
+			if !matches {
+				p.Response = nil // Never retain an acknowledgement for a different tenant or run.
+			}
 		} else if p.Endpoint == "worker-enrollments/mutate" {
 			var ack jp.WorkerEnrollmentAcknowledgement
 			var q jp.WorkerEnrollmentMutation

@@ -55,6 +55,8 @@ flowchart TD
 
 The [controllers](cmd/djob) schedule runs, select eligible worker releases and record state changes. Raft orders those changes. Each member applies the committed commands to its own bbolt database. The [management console](cmd/djob-console) lets an operator inspect the cluster and workers.
 
+Open [Run diagnostics](internal/console/RUN_DIAGNOSTICS.md) to see why a job is waiting, which clock will stop it and whether a shared resource is occupied. Inspect tenant capacity, review a grant change or follow an unresolved outcome into recovery. Each [diagnostic read](pkg/server/JOB_DIAGNOSTICS.md) uses one bounded snapshot of a replica.
+
 An [independent worker](cmd/djob-worker) connects to a controller. Its **handler** decides what to do next from the recorded state and any event it received. Its **driver** performs the external operation. That separation lets me change how a meter is reached without rewriting the rule for evaluating a reading.
 
 The [example worker](examples/company-worker/README.md) shows this in a few files. The handler asks for a measurement and compares the returned value, `42`, with a maximum of `100`. The meter integration knows how to read the register over Modbus TCP or RTU. The controller needs neither the company’s handler code nor its meter driver.

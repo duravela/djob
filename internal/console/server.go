@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-//go:embed ui/index.html ui/app.js ui/model.js ui/history.js ui/routing.js ui/usage.js ui/enrollments.js ui/deployments.js ui/recovery.js ui/references.js ui/forms.js ui/style.css
+//go:embed ui/index.html ui/app.js ui/model.js ui/history.js ui/routing.js ui/usage.js ui/diagnostics.js ui/enrollments.js ui/deployments.js ui/recovery.js ui/references.js ui/forms.js ui/style.css
 var assets embed.FS
 
 const api = "/api/console/v1/"
@@ -130,6 +130,7 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("GET /recovery.js", s.asset("recovery.js", "text/javascript; charset=utf-8"))
 	s.mux.HandleFunc("GET /history.js", s.asset("history.js", "text/javascript; charset=utf-8"))
 	s.mux.HandleFunc("GET /routing.js", s.asset("routing.js", "text/javascript; charset=utf-8"))
+	s.mux.HandleFunc("GET /diagnostics.js", s.asset("diagnostics.js", "text/javascript; charset=utf-8"))
 	s.mux.HandleFunc("GET /usage.js", s.asset("usage.js", "text/javascript; charset=utf-8"))
 	s.mux.HandleFunc("GET /enrollments.js", s.asset("enrollments.js", "text/javascript; charset=utf-8"))
 	s.mux.HandleFunc("GET /deployments.js", s.asset("deployments.js", "text/javascript; charset=utf-8"))
@@ -157,6 +158,9 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("GET "+api+"session", s.auth(s.sessionInfo))
 	s.mux.HandleFunc("DELETE "+api+"session", s.auth(s.logout))
 	s.mux.HandleFunc("POST "+api+"query/{method}", s.auth(s.query))
+	s.mux.HandleFunc("POST "+api+"diagnostics", s.auth(s.diagnostics))
+	s.mux.HandleFunc("POST "+api+"lifecycle/audit", s.auth(s.lifecycleAudit))
+	s.mux.HandleFunc("POST "+api+"mutations/lifecycle", s.auth(s.prepareLifecycle))
 	s.mux.HandleFunc("POST "+api+"workers", s.auth(s.workers))
 	s.mux.HandleFunc("POST "+api+"worker-enrollments/{method}", s.auth(s.enrollmentQuery))
 	s.mux.HandleFunc("POST "+api+"worker-deployments/{method}", s.auth(s.deploymentQuery))

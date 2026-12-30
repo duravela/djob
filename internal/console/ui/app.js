@@ -4,6 +4,7 @@ import {ReleaseReferences} from './references.js';
 import {HistoryInspector, runOverview} from './history.js';
 import {canResolveRun, canResolveResource, buildRecoveryMutation, canPurgeRun, buildPurgeMutation} from './recovery.js';
 import {routeHref as recordURL, readRoute, recordReference, referenceHref, mutationTarget} from './routing.js';
+import {auditView, checkDiagnostics, diagnosticDetail, diagnosticList, lifecycleActions, lifecycleEditor, lifecycleRequest} from './diagnostics.js';
 import {UsageInspector, limitPolicies, buildLimitMutation} from './usage.js';
 import {enrollmentRecord, buildEnrollmentMutation} from './enrollments.js';
 import {deploymentRecord, buildDeploymentMutation, deploymentRuntimeView, deploymentSessionsView, deploymentAccessView} from './deployments.js';
@@ -17,6 +18,7 @@ const pages = {
   schedules: {label: 'Schedules', kind: 'TRIGGER', field: 'trigger', description: 'One-shot, recurring and event triggers, pinned to a job revision.'},
   deletions: {label: 'Deleted history', kind: 'DELETION', field: 'deletion', readonly: true, description: 'Permanent deletion audits and bounded cleanup progress. Run identities cannot be reused.'},
   runs: {label: 'Runs', kind: 'RUN', field: 'run', description: 'Accepted work, execution progress and recorded outcomes.'},
+  diagnostics: {label: 'Run diagnostics', kind: 'DIAGNOSTIC', readonly: true, description: 'Inspect execution, resource contention and lifecycle deadlines for this tenant.'},
   workers: {label: 'Workers', readonly: true, description: 'Tenant-scoped observations of worker code registered with configured controllers.'},
   deployments: {label: 'Deployments', kind: 'WORKER_DEPLOYMENT', field: 'worker_deployment', description: 'Company worker images, desired replicas and graceful lifecycle through Kubernetes.'},
   enrollments: {label: 'Worker access', kind: 'WORKER_ENROLLMENT', field: 'worker_enrollment', description: 'Enrolled company workers, credential lifecycle and permission to start conversations.'},
@@ -99,7 +101,7 @@ function signIn() {
  request('oidc/config',undefined,'GET').then(config=>{const target=document.getElementById('sso-login');if(target)target.hidden=!config.enabled;}).catch(()=>{});
   clearTimeout(draftTimer); draftDirty = false; draftQueue = Promise.resolve();
   state.generation++; state.records = []; state.workerSources = []; state.detail = null; state.history = null; state.usage = null; state.detailRequest = null;
-  state.session = null; state.releasePlan=null; state.workerRelease = '';
+  state.session = null; state.diagnostics = null; state.releasePlan=null; state.workerRelease = '';
   state.routeRecord = null; state.routeError = ''; state.listError = ''; state.failedReference = null;
   closeDialog(true);
   app.innerHTML = `<main id="main" class="signin" tabindex="-1">
@@ -145,6 +147,7 @@ function renderShell() {
       ${state.workerRelease ? '<section class="history" aria-label="Worker release filter"><p>Outstanding runs for release ' + code(state.workerRelease) + '. Includes queued, running, waiting, paused and unknown work.</p><a class="button" data-record-link href="' + e(recordURL('deployments', state.tenant, state.workerRelease)) + '">Inspect release</a> <a class="button" data-record-link href="' + e(recordURL('runs', state.tenant)) + '">All runs</a></section>' : ''}
       <p id="page-error" class="error" role="alert" hidden></p>
       ${!p.global && !state.tenant ? `<section class="empty"><h2>Choose a tenant workspace</h2><p>Open a tenant by ID, or provision one from Tenants.</p><a class="button" href="${e(routeHref('tenants', ''))}">View tenants</a></section>`
+        : state.page === 'diagnostics' ? '<div id="diagnostics-browser"></div>'
         : state.page === 'usage' ? '<div id="usage-browser"></div>'
         : `${p.kind ? '<form id="record-lookup" class="record-lookup"><label for="record-id">Open by ID</label><input id="record-id" name="record_id" required maxlength="256" placeholder="Exact record ID" autocomplete="off" spellcheck="false"><button type="submit">Open record</button></form>' : ''}<div class="toolbar"><label for="filter">Filter loaded records</label><input id="filter" type="search" placeholder="ID, handler, or status" value="${e(state.filter)}"><span id="load-status" role="status"></span></div><div id="records"></div>`}
       <footer class="workspace-footer">${state.page === 'cluster' ? 'Membership reads confirm quorum. Progress is a local leader observation; refresh before acting.' : state.page === 'workers' ? 'Worker observations are local to each configured controller. Refresh after registrations change.' : 'Reads reflect the selected replica and may lag. Refresh to check again.'}</footer>
@@ -156,6 +159,7 @@ async function route() {
   if (!state.session) return;
   closeDialog(true);
   state.history = null; state.usage = null; state.detail = null; state.detailRequest = null; state.failedReference = null;
+  state.diagnostics = null;
   const destination = readRoute(window.location.hash, state.session.identity, pages);
   const preserveList = state.page !== 'cluster' && state.page === destination.page && state.tenant === destination.tenant && state.workerRelease === (destination.workerRelease || '') && !state.loading && !!document.getElementById('records');
   state.page = destination.page; state.tenant = destination.tenant; state.workerRelease = destination.workerRelease || '';
@@ -166,6 +170,10 @@ async function route() {
   renderShell();
   alertIn('page-error', [state.routeError, state.listError].filter(Boolean).join(' '));
   if (pages[state.page].global || state.tenant) {
+    if (state.page === 'diagnostics') {
+      if (state.routeRecord) document.getElementById('main')?.scrollIntoView();
+      return loadDiagnostics();
+    }
     const listing = preserveList ? Promise.resolve(renderTable()) : loadList();
     const opening = state.routeRecord ? details({reference: state.routeRecord}) : Promise.resolve();
     await Promise.all([listing, opening]);
@@ -175,6 +183,7 @@ async function loadList(append = false) {
   if (state.page === 'cluster') return loadCluster();
   if (state.page === 'workers') return loadWorkers();
   if (state.page === 'usage') return loadUsage();
+  if (state.page === 'diagnostics') return loadDiagnostics(state.diagnostics?.token);
   const generation = ++state.generation;
   state.loading = true; state.listError = ''; renderTable(); alertIn('page-error', state.routeError);
   try {
@@ -200,6 +209,65 @@ async function loadList(append = false) {
   } catch (err) { if (generation === state.generation) { state.listError = err.message; alertIn('page-error', [state.routeError, err.message].filter(Boolean).join(' ')); } }
   finally { if (generation === state.generation) { state.loading = false; renderTable(); } }
 }
+function renderDiagnostics(d) {
+  const page = d.page;
+  const target = document.getElementById('diag-result');
+  target.innerHTML = `<p class="hint diag-source">Observed ${e(displayTime(page.observed_at))} · applied index ${e(page.applied_index)} · ${e(d.controller)}</p>` +
+    (d.id ? diagnosticDetail(page, d.identity) : diagnosticList(page, d.identity, d.filter, d.token));
+}
+
+async function loadDiagnostics(token = '') {
+  const target = document.getElementById('diagnostics-browser');
+  if (!target || !state.tenant) return;
+  const generation = ++state.generation;
+  const d = {id: state.routeRecord?.id, tenant: state.tenant, identity: state.session.identity,
+    token, filter: state.diagnostics?.filter || 0};
+  state.diagnostics = d;
+  alertIn('page-error', state.routeError);
+  target.innerHTML = `<div class="diag-tools">
+    <form class="record-lookup" id="record-lookup"><label for="record-id">Run ID</label>
+      <input id="record-id" name="record_id" value="${e(d.id)}" placeholder="Exact run ID" required maxlength="256" autocomplete="off">
+      <button type="submit">Inspect run</button></form>
+    ${d.identity.role === 'operator' ? '<form class="record-lookup" id="audit-lookup"><label for="audit-id">Lifecycle audit</label><input id="audit-id" name="request_id" placeholder="Request ID" required maxlength="240" autocomplete="off"><button type="submit">Find audit</button></form>' : ''}
+    </div><div id="diag-result"><p role="status">Reading execution state…</p></div>`;
+  try {
+    const q = {tenant_id: d.tenant};
+    if (d.id) q.run_id = d.id;
+    else if (token) q.page_token = token;
+    const {value, controller} = await request('diagnostics', q, 'POST', true);
+    if (generation !== state.generation || state.diagnostics !== d) return;
+    d.page = checkDiagnostics(value, d.tenant, d.id, d.identity);
+    d.controller = controller;
+    renderDiagnostics(d);
+  } catch (error) {
+    if (generation !== state.generation || state.diagnostics !== d) return;
+    d.page = null;
+    document.getElementById('diag-result').innerHTML = d.id || token
+      ? button('refresh-diagnostics', 'First page') : '';
+    showError(error);
+  }
+}
+
+function editGrant(context) {
+  const [title, body] = lifecycleEditor(context.action, context.tenant, context.record, state.session.identity);
+  state.editor = context;
+  openModal(title, body);
+}
+
+async function inspectAudit(id, pending = null) {
+  const tenant = pending?.request.tenant_id || state.tenant;
+  const session = state.session, generation = state.generation;
+  if (session?.identity.role !== 'operator' || !tenant) return;
+  const ticket = state.detailRequest = Symbol('lifecycle audit');
+  const current = () => state.session === session && generation === state.generation && ticket === state.detailRequest;
+  try {
+    const audit = await request('lifecycle/audit', {tenant_id: tenant, request_id: id});
+    if (current()) openModal('Lifecycle audit', auditView(audit, tenant, id, pending));
+  } catch (err) {
+    if (current()) throw err;
+  }
+}
+
 async function loadUsage() {
   if (!state.tenant) return;
   const generation = ++state.generation, session = state.session;
@@ -633,6 +701,7 @@ async function details(record) {
   if (kind === 'worker_enrollment' && platform() && value.state === 'enabled') actions += button('deployment-create', 'Create deployment');
   if (kind === 'definition' && writable()) actions += button('schedule-detail', 'Schedule') + button('launch-detail', 'Launch now', '', true);
   if (canPurgeRun(state.session.identity,full)) actions += button('purge-run', kind === 'deletion' ? 'Continue cleanup' : 'Delete retained history');
+  if (kind === 'run') actions += recordLink({kind: 'DIAGNOSTIC', tenant_id: reference.tenant_id, id: reference.id}, 'Run diagnostics');
   if (kind === 'run' && canResolveRun(state.session.identity, full)) actions += button('resolve-run', 'Resolve unknown outcome');
   if (kind === 'resource' && platform() && value.spec.channel_id) actions += button('gateway-inspect','Inspect gateway authority');
   if (kind === 'resource' && canResolveResource(state.session.identity, full)) actions += button('resolve-resource', 'Confirm quiescence');
@@ -691,8 +760,9 @@ function showPending() {
   let actions = button('download', 'Download request');
   if (['prepared', 'uncertain'].includes(p.state)) actions += button('commit', p.state === 'uncertain' ? 'Retry same request' : 'Confirm and submit', '', true);
   if (p.state === 'submitting') actions += button('check-pending', 'Check status');
-  const target = p.response?.deployment ? {kind: 'WORKER_DEPLOYMENT', tenant_id: p.response.deployment.tenant_id, id: p.response.deployment.id} : p.response?.enrollment ? {kind: 'WORKER_ENROLLMENT', tenant_id: p.response.enrollment.tenant_id, id: p.response.enrollment.worker_id} : p.response?.reference;
+  const target = p.request.change ? mutationTarget(p.request) : p.response?.deployment ? {kind: 'WORKER_DEPLOYMENT', tenant_id: p.response.deployment.tenant_id, id: p.response.deployment.id} : p.response?.enrollment ? {kind: 'WORKER_ENROLLMENT', tenant_id: p.response.enrollment.tenant_id, id: p.response.enrollment.worker_id} : p.response?.reference;
   if (['confirmed', 'uncertain'].includes(p.state)) actions += recordLink(p.state === 'confirmed' ? target : mutationTarget(p.request, state.session.identity.tenant_id), p.state === 'confirmed' ? 'Open result' : 'Inspect target');
+  if (p.request.change && p.state === 'confirmed') actions += button('lifecycle-audit', 'Inspect lifecycle audit');
   if (p.state === 'confirmed' && p.worker_config_available) actions += button('worker-config', 'Download worker configuration', '', true);
   if (p.state === 'confirmed' && (p.request.resolve_run || p.request.resolve_resource || p.request.quiescent === true)) actions += button('recovery-audit', 'Inspect recovery audit');
   if (platform()&&state.releasePlan) actions+=button('release-plan-current','Open release plan');
@@ -704,7 +774,7 @@ async function prepare(body) {
   clearTimeout(draftTimer);
   if (document.getElementById('mutation-form')) await saveEditorDraft();
   await draftQueue;
-  state.session.pending = body.gateway ? await request('mutations/gateway', body.gateway) : body.worker_deployment ? await request('mutations/worker-deployment', body.worker_deployment) : body.worker_enrollment ? await request('mutations/worker-enrollment', body.worker_enrollment) : await request('mutations', body);
+  state.session.pending = body.lifecycle ? await request('mutations/lifecycle', body.lifecycle) : body.gateway ? await request('mutations/gateway', body.gateway) : body.worker_deployment ? await request('mutations/worker-deployment', body.worker_deployment) : body.worker_enrollment ? await request('mutations/worker-enrollment', body.worker_enrollment) : await request('mutations', body);
   state.session.draft = null; state.session.draft_revision = state.session.pending.draft_revision || state.session.draft_revision;
   draftDirty = false;
   showPending();
@@ -719,6 +789,27 @@ async function act(action, node) {
   if (action === 'close') return closeDialog();
   if (action === 'retry-record' && state.failedReference) return details({reference: state.failedReference});
   if (action === 'refresh') return loadList();
+  if (action === 'refresh-diagnostics') return navigate('diagnostics');
+  if (action === 'lifecycle-audit') return inspectAudit(state.session.pending.request_id, state.session.pending);
+  if (action.startsWith('diag-') && state.diagnostics?.page) {
+    const d = state.diagnostics;
+    if (action === 'diag-first') return loadDiagnostics();
+    if (action === 'diag-next' && d.page.next_page_token) return loadDiagnostics(d.page.next_page_token);
+    if (action === 'diag-filter') {
+      d.filter = Number(node.dataset.filter);
+      renderDiagnostics(d);
+      document.querySelector('#diagnostics-browser [aria-pressed="true"]')?.focus();
+    }
+    if (action === 'diag-edit' && d.id) {
+      if (state.session.pending) return showPending();
+      const r = d.page.runs[0], op = node.dataset.operation;
+      if (!lifecycleActions(r, d.page.policy, state.session.identity, d.page.observed_at).includes(op)) return;
+      editGrant({kind: 'lifecycle', action: op, tenant: d.tenant, record: {
+        tenant_id: d.tenant, run_id: d.id, revision: r.lifecycle?.revision || '0', expires_at: r.lifecycle?.expires_at,
+      }});
+    }
+    return;
+  }
   if (action === 'release-references') return releaseReferences();
   if (action === 'release-references-more') return state.references?.loadPage(node.dataset.kind);
   if (action === 'usage-retry') return state.usage?.loadRecord(node.dataset.kind);
@@ -839,7 +930,7 @@ document.addEventListener('change', event => {
 document.addEventListener('submit', async event => {
   const form = event.target;
   const formID = form.getAttribute('id');
-  if (!['login-form', 'tenant-form', 'mutation-form', 'record-lookup'].includes(formID)) return;
+  if (!['login-form', 'tenant-form', 'mutation-form', 'record-lookup', 'audit-lookup'].includes(formID)) return;
   event.preventDefault();
   const submit = form.querySelector('button[type="submit"]');
   submit.disabled = true;
@@ -851,6 +942,7 @@ document.addEventListener('submit', async event => {
       try { state.session = await request('session', {token}); await route(); }
       catch (err) { alertIn('login-error', err.message); }
     } else if (formID === 'tenant-form') navigate('jobs', form.elements.namedItem('tenant').value.trim());
+    else if (formID === 'audit-lookup') await inspectAudit(form.elements.namedItem('request_id').value);
     else if (formID === 'record-lookup') {
       const reference = recordReference(state.page, state.tenant, form.elements.namedItem('record_id').value, pages);
       await followRecordLink(referenceHref(reference, state.tenant, pages, state.workerRelease));
@@ -858,7 +950,8 @@ document.addEventListener('submit', async event => {
     else {
       alertIn('dialog-error', '');
       const context = state.editor;
-      if(context.kind==='company_definition') await prepare(buildCompanyMutation(context.record,new FormData(form),context.tenant));
+      if (context.kind === 'lifecycle') await prepare({lifecycle: lifecycleRequest(context, new FormData(form), state.session.identity)});
+      else if(context.kind==='company_definition') await prepare(buildCompanyMutation(context.record,new FormData(form),context.tenant));
       else if(context.kind==='gateway') {const fields=new FormData(form);if(fields.get('attested')!=='on')throw new Error('Confirm the gateway recovery attestation.');await prepare({gateway:{operation:context.operation,id:context.record.id,expected_epoch:context.record.epoch,reason:String(fields.get('reason')||'').trim(),quiescent:context.operation==='resolve'}});}
       else if (context.kind === 'purge') await prepare(buildPurgeMutation(new FormData(form),context.record));
       else if (['resolve_run', 'resolve_resource'].includes(context.kind)) await prepare(buildRecoveryMutation(context.kind, new FormData(form), context.record));
@@ -881,7 +974,7 @@ function dialogClosed() {
   clearTimeout(state.deploymentTimer);
   state.deploymentTimer = null;
   state.detailRequest = null; state.references = null; state.history = null; state.detail = null; state.failedReference = null;
-  if (state.routeRecord) {
+  if (state.routeRecord && state.page !== 'diagnostics') {
     state.routeRecord = null;
     window.history.replaceState(null, '', routeHref(state.page));
   }
@@ -934,9 +1027,12 @@ function saveEditorDraft(value = captureEditorDraft()) {
 function restoreEditorDraft() {
   const saved = state.session?.draft, context = saved?.context;
   if (!context || state.session.pending || context.tenant !== state.tenant || !saved.fields) return;
-  const kinds = ['definition', 'binding', 'group', 'resource', 'grant', 'tenant', 'trigger', 'launch', 'cancel', 'limits', 'configuration_limits', 'worker_enrollment', 'worker_deployment', 'resolve_run', 'resolve_resource', 'purge', 'company_definition', 'gateway'];
+  const kinds = ['definition', 'binding', 'group', 'resource', 'grant', 'tenant', 'trigger', 'launch', 'cancel', 'limits', 'configuration_limits', 'worker_enrollment', 'worker_deployment', 'resolve_run', 'resolve_resource', 'purge', 'company_definition', 'gateway', 'lifecycle'];
   if (!kinds.includes(context.kind) || !writable()) return;
-  if (context.kind === 'worker_enrollment') enrollmentEditor(context.action, context.record);
+  if (context.kind === 'lifecycle') {
+    if (state.page !== 'diagnostics' || context.record?.run_id !== state.routeRecord?.id || state.session.identity.role !== 'operator') return;
+    editGrant(context);
+  } else if (context.kind === 'worker_enrollment') enrollmentEditor(context.action, context.record);
   else if (context.kind === 'worker_deployment') deploymentEditor(context.action, context.record, context.defaults);
   else if(context.kind==='gateway') {if(!platform())return;state.gateway=context.record;gatewayEditor(context.operation);}
   else if(context.kind==='company_definition') companyEditor(context.record);

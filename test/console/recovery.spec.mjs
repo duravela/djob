@@ -46,6 +46,10 @@ test('operator resolves a real unknown outcome and inspects its audit without re
   await expect(readerPage.getByRole('button', {name: 'Request cancellation', exact: true})).toHaveCount(0);
   await reader.close();
   await signIn(page, id);
+  await page.getByRole('dialog').getByRole('link', {name: 'Run diagnostics'}).click();
+  await expect(page.getByText('Outcome unresolved', {exact: true})).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Renew grant'})).toHaveCount(0);
+  await page.getByRole('link', {name: 'Review unresolved outcome'}).click();
   const q = await prepare(page);
   expect(q.resolve_run.expected_step || '0').toBe(before.step || '0');
   expect(q.resolve_run.status).toBe('failed');
