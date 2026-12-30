@@ -37,8 +37,9 @@ const (
 	WorkerRoutingCommandVersion              uint32 = 24
 	OIDCSessionCommandVersion                uint32 = 25
 	OIDCContinuityCommandVersion             uint32 = 26
-	CurrentCommandVersion                           = OIDCContinuityCommandVersion
-	CurrentDatabaseFormat                    byte   = 19 // OIDC renewal and durable logout cutoffs.
+	InteractiveJobCommandVersion             uint32 = 27
+	CurrentCommandVersion                           = InteractiveJobCommandVersion
+	CurrentDatabaseFormat                    byte   = 20 // Interactive run controls and phase boundaries.
 )
 
 var (

@@ -507,6 +507,9 @@ func (r StateResult) Clone() StateResult {
 }
 
 func (c StateCommand) CommandVersion() uint32 {
+	if j := c.Job; j != nil && (j.Control != nil || j.Park != nil || j.Advance != nil && j.Advance.ReleaseOnWait) {
+		return InteractiveJobCommandVersion
+	}
 	if c.Job != nil && c.Job.PutDefinition != nil && len(c.Job.PutDefinition.Definition.WorkerReleaseWeights) > 0 {
 		return WorkerRoutingCommandVersion
 	}

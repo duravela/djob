@@ -434,7 +434,33 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 		if run.PendingAction != nil && run.PendingAction.Status == db.EffectUnknown {
 			return finish(run, Decision{Kind: db.JobComplete, State: run.State, Status: db.JobUnknown, Error: run.PendingAction.Error}, nil)
 		}
-		if run.Status == db.JobWaiting && view.Event == nil && (run.WakeAt.IsZero() || time.Now().Before(run.WakeAt)) {
+		if run.Control != nil && run.Control.PauseRequested && run.Status != db.JobPaused {
+			// Held resources may protect a live, non-reconstructible session.
+			// Keep renewing that attempt. Free attempts can return to the pool.
+			free := len(run.Resources) == 0
+			if free && driver != nil {
+				cleanupFailure = w.cleanup(driver)
+				driver = nil
+				if cleanupFailure != nil {
+					return finish(run, Decision{Kind: db.JobComplete, State: run.State, Status: db.JobUnknown}, nil)
+				}
+			}
+			parked, err := e.commit(func(time.Time) db.JobCommand {
+				return db.JobCommand{Park: &db.ParkJob{JobOwner: e.owner, ExpectedStep: run.Step, Quiescent: free}}
+			}, false)
+			if err != nil {
+				var rejection *db.CommandRejection
+				if errors.As(err, &rejection) && rejection.Code == "cancel_requested" {
+					continue
+				}
+				return Result{Run: run}, err
+			}
+			if free {
+				return Result{Run: parked.Job.Run, Yielded: true}, nil
+			}
+			continue
+		}
+		if run.Status == db.JobPaused || run.Status == db.JobWaiting && view.Event == nil && (run.WakeAt.IsZero() || time.Now().Before(run.WakeAt)) {
 			select {
 			case <-e.work.Done():
 			case <-time.After(w.cfg.PollInterval):
@@ -445,7 +471,7 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 			return finish(run, Decision{Kind: db.JobComplete, State: run.State, Status: db.JobFailed, Error: "decision budget exhausted"}, view.Event)
 		}
 		decisions++
-		decision, nextErr := handler(View{Run: *run, Event: view.Event, Now: time.Now().UTC()})
+		decision, nextErr := handler(View{Run: executionRun(*run), Event: view.Event, Now: time.Now().UTC()})
 		if errors.Is(nextErr, ErrHandlerUnavailable) {
 			// Reuse the interruption path: pure work can yield; any held
 			// physical authority retains conservative unknown semantics.
@@ -458,7 +484,8 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 		if decision.Kind == db.JobComplete {
 			return finish(run, decision, view.Event)
 		}
-		if decision.Kind == db.JobWait && len(run.Resources) == 0 && driver != nil {
+		release := decision.Kind == db.JobWaitRelease
+		if (release || decision.Kind == db.JobWait && len(run.Resources) == 0) && driver != nil {
 			cleanupErr := w.cleanup(driver)
 			driver = nil
 			cleanupFailure = errors.Join(cleanupFailure, cleanupErr)
@@ -466,16 +493,16 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 				return finish(run, Decision{Kind: db.JobComplete, State: run.State, Status: db.JobUnknown, Error: cleanupErr.Error()}, view.Event)
 			}
 		}
-		result, err := e.advance(run, view.Event, decision, false)
+		result, err := e.advance(run, view.Event, decision, release)
 		if err != nil {
 			var rejection *db.CommandRejection
-			if errors.As(err, &rejection) && rejection.Code == "cancel_requested" {
+			if errors.As(err, &rejection) && (rejection.Code == "cancel_requested" || rejection.Code == "pause_requested") {
 				continue
 			}
 			return Result{Run: run}, err
 		}
 		run = result.Job.Run
-		if decision.Kind == db.JobWait && run.OwnerID == "" {
+		if (decision.Kind == db.JobWait || release) && run.OwnerID == "" {
 			return Result{Run: run, Yielded: true}, nil
 		}
 		if decision.Kind != db.JobDoAction {
@@ -497,7 +524,7 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 		} else {
 			if driver == nil {
 				factory := w.registry.Drivers[Version{run.Binding.Driver, run.Binding.DriverVersion}]
-				driver, err = factory(*run)
+				driver, err = factory(executionRun(*run))
 				if err == nil && driver == nil {
 					err = fmt.Errorf("driver factory returned nil")
 				}
@@ -549,11 +576,14 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 }
 
 func (e *execution) advance(run *db.JobRun, event *db.JobEvent, d Decision, quiet bool) (db.StateResult, error) {
-	if d.WaitFor < 0 || (d.WaitFor != 0 && (d.Kind != db.JobWait || !d.WakeAt.IsZero())) {
+	if d.WaitFor < 0 || (d.WaitFor != 0 && ((d.Kind != db.JobWait && d.Kind != db.JobWaitRelease) || !d.WakeAt.IsZero())) {
 		return db.StateResult{}, fmt.Errorf("relative wait duration must be positive and exclude an absolute deadline")
 	}
 	result, err := e.commit(func(at time.Time) db.JobCommand {
 		c := &db.AdvanceJob{JobOwner: e.owner, ExpectedStep: run.Step, Kind: d.Kind, State: d.State, Operation: d.Operation, Input: d.Input, WaitKey: d.WaitKey, WakeAt: d.WakeAt, Status: d.Status, Result: d.Result, Error: errorText(d.Error), Quiescent: quiet}
+		if d.Kind == db.JobWaitRelease {
+			c.Kind, c.ReleaseOnWait = db.JobWait, true
+		}
 		if d.WaitFor != 0 {
 			c.WakeAt = at.Add(d.WaitFor)
 		}
@@ -566,6 +596,13 @@ func (e *execution) advance(run *db.JobRun, event *db.JobEvent, d Decision, quie
 		e.observeEventConsumed(run, event, result, time.Now())
 	}
 	return result, err
+}
+
+// Keep controller context and dependency bookkeeping out of driver and
+// handler inputs. The notification itself travels in the normal event slot.
+func executionRun(run db.JobRun) db.JobRun {
+	run.Control, run.Dependency, run.Dependents, run.ParentID = nil, nil, nil, ""
+	return run
 }
 
 func (w *Worker) cleanup(driver Driver) error {

@@ -132,7 +132,7 @@ func ownedJob(tx *bbolt.Tx, owner JobOwner, at time.Time) (*JobRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !validIdentity(owner.OwnerID) || run.OwnerID != owner.OwnerID || run.AttemptID != owner.AttemptID || (run.Status != JobRunning && run.Status != JobWaiting) {
+	if !validIdentity(owner.OwnerID) || run.OwnerID != owner.OwnerID || run.AttemptID != owner.AttemptID || (run.Status != JobRunning && run.Status != JobWaiting && run.Status != JobPaused) {
 		return nil, reject("stale_owner", "job attempt or owner incarnation changed")
 	}
 	if at.Before(run.LastTransition) {
@@ -218,6 +218,9 @@ func yieldJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c YieldJob, r *JobResul
 	before := *run
 	run.Status, run.LastTransition = JobReady, at
 	run.ReadySince = at
+	if pausePending(run) {
+		run.Status = JobPaused
+	}
 	if run.CancelRequested {
 		run.Status = JobCancelled
 	}
@@ -230,11 +233,22 @@ func yieldJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c YieldJob, r *JobResul
 }
 
 func nextJobEvent(tx *bbolt.Tx, run *JobRun) (*JobEvent, error) {
+	return nextJobEventExcept(tx, run, "")
+}
+
+func nextJobEventExcept(tx *bbolt.Tx, run *JobRun, consumed string) (*JobEvent, error) {
+	if dependencyPending(run) {
+		return dependencyEvent(run)
+	}
 	if run.WaitKey == "" {
 		return nil, nil
 	}
 	prefix := []byte(jobKey(run.TenantID, run.ID, run.WaitKey))
-	k, v := tx.Bucket(jobEventKeysBucket).Cursor().Seek(prefix)
+	cursor := tx.Bucket(jobEventKeysBucket).Cursor()
+	k, v := cursor.Seek(prefix)
+	if consumed != "" && bytes.Equal(v, []byte(jobKey(run.TenantID, run.ID, consumed))) {
+		k, v = cursor.Next()
+	}
 	if k == nil || !bytes.HasPrefix(k, prefix) {
 		return nil, nil
 	}
@@ -261,7 +275,22 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c AdvanceJob, r *JobR
 	if run.CancelRequested && c.Kind != JobComplete {
 		return reject("cancel_requested", "cancellation prevents further actions and checkpoints")
 	}
-	if c.EventID != "" {
+	// A release decision may already have closed the driver. Commit its
+	// quiescent boundary as paused, never resume a closed physical session.
+	if c.ReleaseOnWait && c.Kind != JobWait {
+		return reject("invalid", "release applies only to wait decisions")
+	}
+	if run.Status == JobPaused && !run.CancelRequested && !(c.Kind == JobComplete && c.Status == JobUnknown) {
+		return reject("pause_requested", "a parked attempt cannot advance")
+	}
+	if pausePending(run) && c.Kind != JobComplete && !c.ReleaseOnWait {
+		return reject("pause_requested", "pause prevents further actions and checkpoints")
+	}
+	if dependencyPending(run) {
+		if err := consumeDependency(run, at, c); err != nil {
+			return err
+		}
+	} else if c.EventID != "" {
 		event, err := readRecord[JobEvent](tx, jobEventsBucket, jobKey(run.TenantID, run.ID, c.EventID))
 		if err != nil {
 			return err
@@ -297,16 +326,34 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c AdvanceJob, r *JobR
 			return reject("invalid", "wait requires a correlation key or future timer")
 		}
 		run.Status, run.WaitKey, run.WakeAt = JobWaiting, c.WaitKey, c.WakeAt
-		if len(run.Resources) == 0 {
+		if c.ReleaseOnWait {
+			if !c.Quiescent {
+				return reject("not_quiescent", "releasing a wait requires driver quiescence")
+			}
+			if err := releaseJobResources(tx, s, &before, at, true, false); err != nil {
+				return err
+			}
+		}
+		if len(run.Resources) == 0 || c.ReleaseOnWait {
 			if err := endJobAttempt(tx, s, run, at, JobWaiting); err != nil {
 				return err
 			}
 		}
-		event, err := nextJobEvent(tx, run)
+		// The consumed event is still in Bolt until the staged writes commit.
+		// Exclude it on new release waits, retaining v8 replay behavior.
+		consumed := ""
+		// A child completion with the same ID as a queued inbox message
+		// has an empty previous wait key and cannot consume that message.
+		if c.ReleaseOnWait && before.WaitKey != "" {
+			consumed = c.EventID
+		}
+		event, err := nextJobEventExcept(tx, run, consumed)
 		if err != nil {
 			return err
 		}
-		if event != nil {
+		if pausePending(run) {
+			run.Status = JobPaused
+		} else if event != nil {
 			if run.OwnerID == "" {
 				run.Status = JobReady
 				run.ReadySince = at
@@ -420,12 +467,19 @@ func releaseJobResources(tx *bbolt.Tx, s *jobChanges, run *JobRun, at time.Time,
 }
 
 func signalJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c SignalJob, r *JobResult) error {
+	return deliverJobEvent(tx, s, at, c, r, false)
+}
+
+func deliverJobEvent(tx *bbolt.Tx, s *jobChanges, at time.Time, c SignalJob, r *JobResult, controlled bool) error {
 	if !validIdentity(c.EventID) || !validIdentity(c.Key) || len(c.Data) > 1<<20 {
 		return reject("invalid", "event identity, correlation key and data of at most 1 MiB are required")
 	}
 	run, err := readRecord[JobRun](tx, jobRunsBucket, jobKey(c.TenantID, c.RunID))
 	if err != nil {
 		return err
+	}
+	if !controlled && managedJob(run) {
+		return reject("resource_denied", "use the current controller and revision")
 	}
 	key := jobKey(c.TenantID, c.RunID, c.EventID)
 	if tx.Bucket(jobEventsBucket).Get([]byte(key)) != nil {
@@ -462,6 +516,10 @@ func signalJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c SignalJob, r *JobRes
 }
 
 func cancelJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c CancelJob, r *JobResult) error {
+	return requestJobCancellation(tx, s, at, c, r, false)
+}
+
+func requestJobCancellation(tx *bbolt.Tx, s *jobChanges, at time.Time, c CancelJob, r *JobResult, controlled bool) error {
 	if len(c.Reason) > 4096 {
 		return reject("invalid", "cancellation reason is too long")
 	}
@@ -470,6 +528,9 @@ func cancelJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c CancelJob, r *JobRes
 		return err
 	}
 	before := *run
+	if !controlled && managedJob(run) {
+		return reject("resource_denied", "use the current controller and revision")
+	}
 	if !run.Status.Terminal() && !run.CancelRequested {
 		run.CancelRequested, run.CancelRequestedAt, run.CancelReason = true, at, c.Reason
 		if run.OwnerID == "" {
@@ -528,6 +589,8 @@ func expireJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c ExpireJob, r *JobRes
 		run.Status, run.Error = JobUnknown, "ownership expired; remote effects or session state may be uncertain"
 	} else if run.CancelRequested {
 		run.Status = JobCancelled
+	} else if pausePending(run) {
+		run.Status = JobPaused
 	}
 	if err := endJobAttempt(tx, s, run, at, JobUnknown); err != nil {
 		return err

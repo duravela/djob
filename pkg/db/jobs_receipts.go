@@ -145,6 +145,13 @@ func jobReceiptPayloadBytes(j *JobResult) uint64 {
 		if run.Activation != nil {
 			size += uint64(len(run.Activation.Data))
 		}
+		// These fields are absent on all pre-v27 runs.
+		if run.Control != nil {
+			size += uint64(len(run.Control.Handover))
+		}
+		if run.Dependency != nil {
+			size += uint64(len(run.Dependency.Result)) + uint64(len(run.Dependency.Error))
+		}
 		action(run.PendingAction)
 	}
 	action(j.Action)

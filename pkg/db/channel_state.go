@@ -144,6 +144,15 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand) (StateResult, error) 
 		if command.CommandVersion() >= JobConfigurationRetirementCommandVersion {
 			required = 11
 		}
+		if command.CommandVersion() >= InteractiveJobCommandVersion {
+			required = 20
+			// Format 19 requires this bucket even for installations with no sessions.
+			if tx.Bucket(metadataBucket).Get(formatKey)[0] < 19 {
+				if _, err := tx.CreateBucketIfNotExists(oidcLogoutBucket); err != nil {
+					return StateResult{}, err
+				}
+			}
+		}
 		if tx.Bucket(metadataBucket).Get(formatKey)[0] < required {
 			if err := tx.Bucket(metadataBucket).Put(formatKey, []byte{required}); err != nil {
 				return StateResult{}, err

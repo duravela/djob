@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	djob "github.com/duravela/djob/sdk/go"
 	"go.etcd.io/bbolt"
 )
 
@@ -121,6 +122,10 @@ func (s jobChanges) apply(tx *bbolt.Tx) error {
 
 func saveJobRun(s *jobChanges, before, after *JobRun) {
 	key := jobKey(after.TenantID, after.ID)
+	if after.Status.Terminal() && pausePending(after) {
+		after.Control = cloneControl(after.Control)
+		after.Control.PauseRequested = false
+	}
 	if before != nil && knownTerminalJob(before) {
 		s.del(jobRetentionIndexBucket, retentionIndexKey(before))
 	}
@@ -237,6 +242,10 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult) erro
 	r := &JobResult{}
 	var err error
 	switch {
+	case c.Control != nil:
+		err = controlJob(tx, &s, command, *c.Control, r)
+	case c.Park != nil:
+		err = parkJob(tx, &s, command.At, *c.Park, r)
 	case c.RetireConfiguration != nil:
 		err = retireJobConfiguration(tx, &s, command.At, *c.RetireConfiguration, r)
 	case c.RetireTrigger != nil:
@@ -471,6 +480,9 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult) erro
 	if err != nil {
 		return err
 	}
+	if err := settleJobDependencies(tx, &s); err != nil {
+		return err
+	}
 	if err := accountJobChanges(tx, &s); err != nil {
 		return err
 	}
@@ -488,6 +500,10 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult) erro
 }
 
 func launchJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c LaunchJob, r *JobResult) error {
+	return launchWithControl(tx, s, at, c, nil, r)
+}
+
+func launchWithControl(tx *bbolt.Tx, s *jobChanges, at time.Time, c LaunchJob, control *djob.JobControlState, r *JobResult) error {
 	if _, err := requireJobTenant(tx, c.TenantID); err != nil {
 		return err
 	}
@@ -506,6 +522,11 @@ func launchJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c LaunchJob, r *JobRes
 		return err
 	}
 	run := template.newRun(c.TenantID, c.RunID, at)
+	run.Control = control
+	if pausePending(run) {
+		run.Status = JobPaused
+		run.ReadySince = time.Time{}
+	}
 	saveJobRun(s, nil, run)
 	r.Run = run
 	return nil

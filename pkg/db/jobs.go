@@ -26,6 +26,7 @@ type (
 
 const (
 	StepRuntime      = djob.StepRuntime
+	JobPaused        = djob.JobPaused
 	JobReady         = djob.JobReady
 	JobRunning       = djob.JobRunning
 	JobWaiting       = djob.JobWaiting
@@ -134,10 +135,11 @@ type YieldJob struct{ JobOwner }
 type JobDecisionKind = djob.JobDecisionKind
 
 const (
-	JobDoAction   = djob.JobDoAction
-	JobCheckpoint = djob.JobCheckpoint
-	JobWait       = djob.JobWait
-	JobComplete   = djob.JobComplete
+	JobDoAction    = djob.JobDoAction
+	JobCheckpoint  = djob.JobCheckpoint
+	JobWaitRelease = djob.JobWaitRelease
+	JobWait        = djob.JobWait
+	JobComplete    = djob.JobComplete
 )
 
 // AdvanceJob atomically consumes an event/previous result, checkpoints logical
@@ -156,7 +158,10 @@ type AdvanceJob struct {
 	Status       JobStatus
 	Result       []byte `json:",omitempty"`
 	Error        string
-	Quiescent    bool // Required to release reservations on completion.
+	Quiescent    bool // Required to release reservations on completion or wait.
+	// Explicit v27 opt-in. An old arbitrary decision string must keep the
+	// same fingerprint and rejection when replayed from a v8 log.
+	ReleaseOnWait bool `json:",omitempty"`
 }
 
 type CompleteJobAction struct {
@@ -206,6 +211,8 @@ type JobResolution struct {
 // operations. Exactly one member is set. All identities and timestamps are
 // chosen before proposing to Raft.
 type JobCommand struct {
+	Control                      *ControlJob                      `json:",omitempty"`
+	Park                         *ParkJob                         `json:",omitempty"`
 	RetireConfiguration          *RetireJobConfiguration          `json:",omitempty"`
 	RetireTrigger                *RetireJobTrigger                `json:",omitempty"`
 	CompactConfigurationReceipts *CompactJobConfigurationReceipts `json:",omitempty"`
@@ -390,6 +397,9 @@ func (r *JobResult) clone() *JobResult {
 	}
 	out.Run = jobCopy(r.Run)
 	if out.Run != nil {
+		out.Run.Control = cloneControl(r.Run.Control)
+		out.Run.Dependency = r.Run.Dependency.Clone()
+		out.Run.Dependents = append([]string(nil), r.Run.Dependents...)
 		out.Run.Definition = *cloneJobDefinition(&r.Run.Definition)
 		out.Run.Group = cloneJobGroup(r.Run.Group)
 		out.Run.Binding = cloneJobBinding(r.Run.Binding)

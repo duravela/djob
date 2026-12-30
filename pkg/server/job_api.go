@@ -148,7 +148,13 @@ func (s *jobsServer) Mutate(ctx context.Context, q *jp.MutationRequest) (*jp.Mut
 	if err != nil {
 		return nil, err
 	}
-	command, err := jobCommand(q.Command, ref.TenantId, job)
+	return s.commitJobMutation(ctx, q.Command, ref, job)
+}
+
+// Both mutation surfaces use the same time bounds, receipt namespace,
+// fingerprint checks and compacted acknowledgement handling.
+func (s *jobsServer) commitJobMutation(ctx context.Context, meta *jp.Command, ref *jp.Reference, job *db.JobCommand) (*jp.MutationResponse, error) {
+	command, err := jobCommand(meta, ref.TenantId, job)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +192,7 @@ func (s *jobsServer) Mutate(ctx context.Context, q *jp.MutationRequest) (*jp.Mut
 	if hashErr != nil || r.RequestID != command.RequestID || r.Fingerprint != hash || r.Job == nil {
 		return nil, status.Error(codes.Internal, "job receipt does not match request")
 	}
-	ack := &jp.MutationResponse{RequestId: q.Command.RequestId, Reference: ref}
+	ack := &jp.MutationResponse{RequestId: meta.RequestId, Reference: ref}
 	if !jobAcknowledgement(ack, r.Job) {
 		return nil, status.Error(codes.Internal, "job receipt has an unexpected record")
 	}
@@ -414,6 +420,8 @@ func (s *jobsServer) HTTPHandler() http.Handler {
 		mux.HandleFunc("POST /api/jobs/v1/console-sessions/{action}", s.sessions.http)
 	}
 	mux.HandleFunc("GET /api/jobs/v1/identity", s.identityHTTP)
+	mux.HandleFunc("POST /api/jobs/v1/control", s.jobControlHTTP)
+	mux.HandleFunc("POST /api/jobs/v1/interaction", s.jobInteractionHTTP)
 	mux.HandleFunc("GET /api/jobs/v1/cluster/members", s.membershipHTTP)
 	mux.HandleFunc("POST /api/jobs/v1/cluster/members", s.membershipHTTP)
 	mux.HandleFunc("GET /api/jobs/v1/workers", s.workersHTTP)
