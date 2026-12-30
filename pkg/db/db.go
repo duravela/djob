@@ -120,6 +120,9 @@ func NewDB(path string) (*DB, error) {
 		if err := initializeJobState(tx); err != nil {
 			return err
 		}
+		if err := initializeJobLifecycle(tx); err != nil {
+			return err
+		}
 		if err := initializeJobTriggerState(tx); err != nil {
 			return err
 		}

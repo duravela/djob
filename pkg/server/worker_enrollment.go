@@ -58,6 +58,12 @@ func (s *jobsServer) workerEnrollmentsHTTP(w http.ResponseWriter, r *http.Reques
 			writeAPIError(w, err)
 			return
 		}
+		done, err := s.admitJob(r.Context(), p, tenant, 0, false)
+		if err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		defer done()
 		if r.PathValue("method") == "get" {
 			if !wire.ValidWorkerID(q.WorkerID) || q.PageToken != "" {
 				writeAPIError(w, status.Error(codes.InvalidArgument, "select one worker enrollment"))
@@ -122,6 +128,12 @@ func (s *jobsServer) workerEnrollmentsHTTP(w http.ResponseWriter, r *http.Reques
 			writeAPIError(w, err)
 			return
 		}
+		done, err := s.admitJob(r.Context(), p, tenant, 0, !c.NeedsAdmission())
+		if err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		defer done()
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
 		result, err := s.backend.ProposeStateCommand(ctx, c)

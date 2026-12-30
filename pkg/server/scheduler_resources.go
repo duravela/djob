@@ -48,7 +48,7 @@ func apiError(err error) error {
 			code = codes.AlreadyExists
 		case "revision_conflict", "schedule_conflict", "stale_time", "step_conflict":
 			code = codes.Aborted
-		case "backpressure", "exhausted", "quota_exceeded":
+		case "backpressure", "exhausted", "quota_exceeded", "lifecycle_limit", "poll_too_soon":
 			code = codes.ResourceExhausted
 		case "resource_denied":
 			code = codes.PermissionDenied

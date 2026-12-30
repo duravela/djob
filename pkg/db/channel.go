@@ -218,6 +218,10 @@ type ResolveRun struct {
 // chosen before proposal and retained unchanged for retries. The state machine
 // never reads clocks, generates tokens, or performs I/O with a gateway.
 type StateCommand struct {
+	// JobObservedAt is trusted proposer metadata, replicated for deterministic
+	// lifetime checks. A retry of the same request can arrive at a later time.
+	// Keep it out of the caller's command fingerprint.
+	JobObservedAt    time.Time `json:"-"`
 	RequestID        string
 	At               time.Time
 	Configure        *ConfigureChannel
@@ -507,6 +511,9 @@ func (r StateResult) Clone() StateResult {
 }
 
 func (c StateCommand) CommandVersion() uint32 {
+	if j := c.Job; j != nil && (!c.JobObservedAt.IsZero() || j.Lifecycle != nil || j.ExpireLifecycle != nil) {
+		return JobLifecycleCommandVersion
+	}
 	if j := c.Job; j != nil && (j.Control != nil || j.Park != nil || j.Advance != nil && j.Advance.ReleaseOnWait) {
 		return InteractiveJobCommandVersion
 	}

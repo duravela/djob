@@ -16,6 +16,13 @@ type JobMaintenanceBackend interface {
 	ListDueJobTimers(time.Time, []byte, int) (db.JobRunPage, error)
 }
 
+// JobLifecycleMaintenanceBackend extends discovery for stores supporting
+// bounded jobs. Existing backends serving only legacy runs need no new index.
+type JobLifecycleMaintenanceBackend interface {
+	JobMaintenanceBackend
+	ListDueJobLifecycles(time.Time, []byte, int) (db.JobRunPage, error)
+}
+
 type JobMaintenanceConfig struct {
 	PollInterval  time.Duration
 	BatchSize     int
@@ -24,18 +31,18 @@ type JobMaintenanceConfig struct {
 	OnWoken       func(DueWorkObservation) // Resource-free timer wakes only; synchronous and aggregate-only.
 }
 
-// JobMaintenance discovers expired generic claims and resource-free wait timers.
+// JobMaintenance discovers expired claims, job lifetimes and unowned timers.
 // It runs on controller-only nodes too. It never retries uncertain effects or
 // frees physical resources after expiry; the FSM determines safe checkpoint
 // resumptions and blocks abandoned reservations.
 type JobMaintenance struct {
-	cfg            JobMaintenanceConfig
-	backend        JobMaintenanceBackend
-	isLeader       func() bool
-	mu             sync.Mutex
-	leases, timers []byte
-	prefix         string
-	sequence       uint64
+	cfg                        JobMaintenanceConfig
+	backend                    JobMaintenanceBackend
+	isLeader                   func() bool
+	mu                         sync.Mutex
+	leases, lifecycles, timers []byte
+	prefix                     string
+	sequence                   uint64
 }
 
 func NewJobMaintenance(cfg JobMaintenanceConfig, backend JobMaintenanceBackend, isLeader func() bool) (*JobMaintenance, error) {
@@ -59,7 +66,8 @@ func NewJobMaintenance(cfg JobMaintenanceConfig, backend JobMaintenanceBackend, 
 }
 
 // Tick examines at most one page from each timer index. Observations never grant
-// authority; each proposal checks the exact observed attempt, owner, and deadline.
+// authority. Lease expiry checks the attempt and owner, lifecycle expiry checks
+// the observed revision and deadline, and a wake checks the original timer.
 func (s *JobMaintenance) Tick(ctx context.Context, at time.Time) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -70,27 +78,35 @@ func (s *JobMaintenance) Tick(ctx context.Context, at time.Time) (int, error) {
 		return 0, fmt.Errorf("job maintenance requires an explicit timestamp")
 	}
 	if !s.isLeader() {
-		s.leases, s.timers = nil, nil
+		s.leases, s.lifecycles, s.timers = nil, nil, nil
 		return 0, nil
 	}
 	expired, err := s.backend.ListExpiredJobClaims(at, s.leases, s.cfg.BatchSize)
 	if err != nil {
 		return 0, err
 	}
+	var lifecycles db.JobRunPage
+	if backend, ok := s.backend.(JobLifecycleMaintenanceBackend); ok {
+		lifecycles, err = backend.ListDueJobLifecycles(at, s.lifecycles, s.cfg.BatchSize)
+		if err != nil {
+			return 0, err
+		}
+	}
 	timers, err := s.backend.ListDueJobTimers(at, s.timers, s.cfg.BatchSize)
 	if err != nil {
 		return 0, err
 	}
-	s.leases, s.timers = expired.NextCursor, timers.NextCursor
+	s.leases, s.lifecycles, s.timers = expired.NextCursor, lifecycles.NextCursor, timers.NextCursor
 	changed := 0
 	var failures []error
-	for i, rows := range [][]db.JobRun{expired.Runs, timers.Runs} {
+	// Recover abandoned owners and stop overdue work before ordinary wakes.
+	for i, rows := range [][]db.JobRun{expired.Runs, lifecycles.Runs, timers.Runs} {
 		for _, run := range rows {
 			if err := ctx.Err(); err != nil {
 				return changed, err
 			}
 			if !s.isLeader() {
-				s.leases, s.timers = nil, nil
+				s.leases, s.lifecycles, s.timers = nil, nil, nil
 				return changed, errors.Join(failures...)
 			}
 			if s.sequence == ^uint64(0) {
@@ -98,9 +114,16 @@ func (s *JobMaintenance) Tick(ctx context.Context, at time.Time) (int, error) {
 			}
 			s.sequence++
 			job := &db.JobCommand{}
-			if i == 0 {
+			switch i {
+			case 0:
 				job.Expire = &db.ExpireJob{JobOwner: db.JobOwner{TenantID: run.TenantID, RunID: run.ID, AttemptID: run.AttemptID, OwnerID: run.OwnerID}, LeaseUntil: run.LeaseUntil}
-			} else {
+			case 1:
+				if run.Lifecycle == nil || run.Lifecycle.Deadline.IsZero() {
+					failures = append(failures, fmt.Errorf("missing job lifecycle deadline"))
+					continue
+				}
+				job.ExpireLifecycle = &db.ExpireJobLifecycle{TenantID: run.TenantID, RunID: run.ID, Deadline: run.Lifecycle.Deadline, ExpectedRevision: run.Lifecycle.Revision}
+			case 2:
 				job.Wake = &db.WakeJob{TenantID: run.TenantID, RunID: run.ID, WakeAt: run.WakeAt}
 			}
 			command := db.StateCommand{RequestID: fmt.Sprintf("%s/%d", s.prefix, s.sequence), At: at.UTC(), Job: job}
@@ -120,6 +143,12 @@ func (s *JobMaintenance) Tick(ctx context.Context, at time.Time) (int, error) {
 			if err != nil {
 				var rejection *db.CommandRejection
 				if errors.As(err, &rejection) {
+					if job.ExpireLifecycle != nil && (rejection.Code == "revision_conflict" || rejection.Code == "not_ready") {
+						continue
+					}
+					if job.Wake != nil && rejection.Code == "lifecycle_expired" {
+						continue
+					}
 					switch rejection.Code {
 					case "stale_owner", "stale_time", "not_due", "not_found":
 						continue

@@ -48,7 +48,7 @@ var storageCategoryBuckets = [...]struct {
 	{"gateway_runs", [][]byte{runsBucket}},
 	{"gateway_history", [][]byte{attemptsBucket}},
 	{"gateway_schedules", [][]byte{schedulesBucket}},
-	{"tenant_configuration", [][]byte{jobTenantsBucket, jobGroupsBucket, jobDefinitionsBucket, jobBindingsBucket, jobGrantsBucket, jobTriggersBucket, jobLimitsBucket, jobRetentionBucket, jobConfigurationLimitsBucket}},
+	{"tenant_configuration", [][]byte{jobTenantsBucket, jobGroupsBucket, jobDefinitionsBucket, jobBindingsBucket, jobGrantsBucket, jobTriggersBucket, jobLimitsBucket, jobRetentionBucket, jobConfigurationLimitsBucket, jobLifecyclePolicyBucket}},
 	{"shared_resources", [][]byte{jobResourcesBucket}},
 	{"job_runs", [][]byte{jobRunsBucket}},
 	{"job_history", [][]byte{jobAttemptsBucket, jobActionsBucket, jobEventsBucket}},
@@ -61,7 +61,7 @@ var storageCategoryBuckets = [...]struct {
 	{"audit_records", [][]byte{resolutionsBucket, jobResolutionsBucket, jobDeletionBucket, jobReceiptCompactionBucket, jobConfigurationReceiptCompactionsBucket, jobTriggerRetirementsBucket, jobConfigurationRetirementsBucket}},
 	{"indexes", [][]byte{workerReleaseRunsBucket, scheduleDueBucket, readyRunsBucket, readyCountsBucket, readyByChannelBucket, runDeadlinesBucket, retryDueBucket, pendingCountsBucket,
 		jobEventKeysBucket, jobReadyBucket, jobLeasesBucket, jobWaitsBucket, jobCountersBucket, jobTriggerDueBucket, jobTriggerPendingBucket,
-		jobUsageBucket, jobConfigurationUsageBucket, jobRetentionIndexBucket, jobPurgePendingBucket, jobReceiptRunIndexBucket, jobReceiptPendingBucket,
+		jobLifecycleUsageBucket, jobLifecycleDueBucket, jobLifecycleTreeBucket, jobLifecycleRetainedBucket, jobLifecycleBlockedBucket, jobUsageBucket, jobConfigurationUsageBucket, jobRetentionIndexBucket, jobPurgePendingBucket, jobReceiptRunIndexBucket, jobReceiptPendingBucket,
 		jobConfigurationReceiptIndexBucket, jobConfigurationReceiptCountersBucket, jobConfigurationReceiptPendingBucket, jobConfigurationReferencesBucket}},
 	{"other", nil},
 }

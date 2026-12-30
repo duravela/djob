@@ -1,0 +1,113 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/duravela/djob/pkg/db"
+)
+
+// Permission to issue work and permission to record its result have different
+// deadlines. A stopped attempt keeps its last verified lease for cleanup.
+func lifecycleDue(run *db.JobRun) bool {
+	return run.Lifecycle != nil && (run.Lifecycle.Stopped || run.Lifecycle.Elapsed || !time.Now().Before(run.Lifecycle.Deadline))
+}
+
+func lifecycleCompletion(run *db.JobRun, reason string) Decision {
+	status := db.JobCancelled
+	if run.ActionCount > 0 {
+		// In particular, a successful submit can leave remote work in progress
+		// after PendingAction is cleared by a wait.
+		status = db.JobUnknown
+	}
+	return Decision{Kind: db.JobComplete, State: run.State, Status: status, Error: reason}
+}
+
+// A stale deadline read is not permission to stop a renewed grant. Race the
+// leader's sweeper through the same revision-checked transition.
+func (e *execution) expireLifecycle(run *db.JobRun) error {
+	_, err := e.commit(func(time.Time) db.JobCommand {
+		return db.JobCommand{ExpireLifecycle: &db.ExpireJobLifecycle{
+			TenantID: run.TenantID, RunID: run.ID, Deadline: run.Lifecycle.Deadline, ExpectedRevision: run.Lifecycle.Revision,
+		}}
+	}, false)
+	var rejection *db.CommandRejection
+	if errors.As(err, &rejection) {
+		switch rejection.Code {
+		case "not_due", "revision_conflict", "not_ready", "stale_time":
+			// Even a cancelled attempt may still be recording its last result.
+			// Avoid spinning on stale reads when its work context is already done.
+			select {
+			case <-e.life.Done():
+			case <-time.After(e.w.cfg.PollInterval):
+			}
+			return nil
+		}
+	}
+	return err
+}
+
+func (e *execution) waitForChange(run *db.JobRun, pollAt time.Time) {
+	delay := e.w.cfg.PollInterval
+	if run.Lifecycle != nil {
+		if until := time.Until(run.Lifecycle.Deadline); until > 0 {
+			delay = min(delay, until)
+		}
+	}
+	if !pollAt.IsZero() {
+		delay = min(delay, time.Until(pollAt))
+	}
+	select {
+	case <-e.work.Done():
+	case <-time.After(delay):
+	}
+}
+
+// A queued callback may wake an operation before the next permitted lookup.
+// Leave the event and checkpoint untouched, and re-evaluate only on change or
+// at the earliest permitted time. Cancellation and pause still take priority.
+type deferredPoll struct {
+	step    uint64
+	eventID string
+	until   time.Time
+}
+
+func (p deferredPoll) pending(run *db.JobRun, eventID string) bool {
+	return !p.until.IsZero() && p.step == run.Step && p.eventID == eventID && time.Now().Before(p.until)
+}
+
+func pollDeferred(run *db.JobRun, d Decision) bool {
+	return run.Lifecycle != nil && run.Definition.Handler == "operation" && run.Definition.HandlerVersion == "1" &&
+		d.Kind == db.JobDoAction && (d.Operation == "poll" || d.Operation == "reconcile") &&
+		time.Now().Before(run.Lifecycle.NextPollAt)
+}
+
+// Pin the action to the grant the FSM confirmed with its authorization. A
+// later renewal of the attempt cannot extend an already dispatched operation
+// past that grant. Both embedded drivers and remote authority checks receive
+// this ceiling. Cleanup and receipt recording continue under the lease.
+func (e *execution) actionContext(run *db.JobRun) (context.Context, context.CancelFunc) {
+	now := time.Now()
+	deadline := now.Add(e.w.cfg.OperationTimeout)
+	var grant time.Time
+	if run.Lifecycle != nil {
+		grant = now.Add(run.Lifecycle.Deadline.Sub(now))
+		if grant.Before(deadline) {
+			deadline = grant
+		}
+	}
+	ctx, cancel := context.WithDeadline(e.work, deadline)
+	ctx = context.WithValue(ctx, actionAuthorityKey{}, func() (time.Time, bool) {
+		if !e.safe() {
+			return time.Time{}, false
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if !grant.IsZero() && grant.Before(e.deadline) {
+			return grant, time.Now().Before(grant)
+		}
+		return e.deadline, true
+	})
+	return ctx, cancel
+}

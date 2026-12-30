@@ -200,6 +200,10 @@ type ResolveJob struct {
 }
 
 type JobResolution struct {
+	LifecycleOperation                                    string                   `json:",omitempty"`
+	LifecycleRevision                                     uint64                   `json:",omitempty"`
+	LifecycleExpiresAt                                    time.Time                `json:",omitzero"`
+	LifecyclePolicy                                       *djob.JobLifecyclePolicy `json:",omitempty"`
 	RequestID, TenantID, RunID, ResourceID, Actor, Reason string
 	Epoch                                                 uint64
 	Status                                                JobStatus
@@ -211,6 +215,8 @@ type JobResolution struct {
 // operations. Exactly one member is set. All identities and timestamps are
 // chosen before proposing to Raft.
 type JobCommand struct {
+	Lifecycle                    *LifecycleJob                    `json:",omitempty"`
+	ExpireLifecycle              *ExpireJobLifecycle              `json:",omitempty"`
 	Control                      *ControlJob                      `json:",omitempty"`
 	Park                         *ParkJob                         `json:",omitempty"`
 	RetireConfiguration          *RetireJobConfiguration          `json:",omitempty"`
@@ -246,6 +252,7 @@ type JobCommand struct {
 }
 
 type JobResult struct {
+	LifecyclePolicy                *djob.JobLifecyclePolicy           `json:",omitempty"`
 	ConfigurationRetirement        *JobConfigurationRetirement        `json:",omitempty"`
 	TriggerRetirement              *JobTriggerRetirement              `json:",omitempty"`
 	ConfigurationReceiptCompaction *JobConfigurationReceiptCompaction `json:",omitempty"`
@@ -316,6 +323,11 @@ func (c JobCommand) validateEnvelope() error {
 }
 
 func (c JobCommand) normalized() JobCommand {
+	if c.ExpireLifecycle != nil {
+		v := *c.ExpireLifecycle
+		v.Deadline = v.Deadline.UTC()
+		c.ExpireLifecycle = &v
+	}
 	if c.Purge != nil {
 		v := *c.Purge
 		v.FinishedBefore = v.FinishedBefore.UTC()
@@ -374,6 +386,7 @@ func (c JobCommand) normalized() JobCommand {
 
 func (r *JobResult) clone() *JobResult {
 	out := *r
+	out.LifecyclePolicy = jobCopy(r.LifecyclePolicy)
 	out.ConfigurationRetirement = jobCopy(r.ConfigurationRetirement)
 	out.TriggerRetirement = jobCopy(r.TriggerRetirement)
 	out.ConfigurationReceiptCompaction = jobCopy(r.ConfigurationReceiptCompaction)
@@ -397,6 +410,7 @@ func (r *JobResult) clone() *JobResult {
 	}
 	out.Run = jobCopy(r.Run)
 	if out.Run != nil {
+		out.Run.Lifecycle = jobCopy(r.Run.Lifecycle)
 		out.Run.Control = cloneControl(r.Run.Control)
 		out.Run.Dependency = r.Run.Dependency.Clone()
 		out.Run.Dependents = append([]string(nil), r.Run.Dependents...)

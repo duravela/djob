@@ -152,6 +152,15 @@ func exerciseConversationLeaderLoss(t *testing.T, paused bool) {
 			{Launch: &db.LaunchJob{TenantID: tenant, DefinitionID: "collect", DefinitionRevision: 1, RunID: "r"}},
 		} {
 			genericProposal(t, nodes[0], fmt.Sprintf("%s/%d", tenant, i), c)
+			if paused && tenant == "alpha" && c.PutTenant != nil {
+				p := djob.DefaultJobLifecyclePolicy()
+				p.Class, p.GrantDefinitionID = "renewable", "collect"
+				p.MaxPauseTime = 5 * time.Minute
+				genericProposal(t, nodes[0], "pause-policy", db.JobCommand{Lifecycle: &db.LifecycleJob{
+					TenantID: tenant, Actor: "operator",
+					Change: djob.JobLifecycleChange{Policy: &p, Reason: "limit suspended bus sessions"},
+				}})
+			}
 		}
 	}
 	require.Eventually(t, func() bool {
@@ -216,11 +225,18 @@ func exerciseConversationLeaderLoss(t *testing.T, paused bool) {
 		}
 		return true
 	}, 3*time.Second, time.Millisecond)
+	var grant *djob.JobLifecycle
 	if paused {
 		requested := genericProposal(t, workerNode, "pause", db.JobCommand{Control: &db.ControlJob{
 			TenantID: "alpha", RunID: "r", Actor: "operator", Change: djob.JobControlChange{Pause: true},
 		}})
 		require.NotEmpty(t, requested.Job.Run.AttemptID)
+		grant = requested.Job.Run.Lifecycle
+		require.NotNil(t, grant)
+		require.Equal(t, "renewable", grant.Policy.Class)
+		require.False(t, grant.HeldAt.IsZero())
+		require.False(t, grant.PausedAt.IsZero())
+		require.Equal(t, grant.PausedAt.Add(5*time.Minute), grant.Deadline)
 		require.Eventually(t, func() bool {
 			for _, n := range nodes {
 				v, err := n.store.GetJobView("alpha", "r")
@@ -259,9 +275,33 @@ func exerciseConversationLeaderLoss(t *testing.T, paused bool) {
 		require.Equal(t, "next", v.Event.ID)
 		require.True(t, v.Event.ConsumedAt.IsZero())
 		require.EqualValues(t, 1, calls.Load())
-		genericProposal(t, replacement, "resume", db.JobCommand{Control: &db.ControlJob{
+		// Leadership changes, lease renewals and queued events must not
+		// reset the original grant or either resource/idle clock.
+		current := v.Run.Lifecycle
+		require.NotNil(t, current)
+		require.Equal(t, grant.Policy, current.Policy)
+		require.Equal(t, grant.Revision, current.Revision)
+		require.Equal(t, grant.StartedAt, current.StartedAt)
+		require.Equal(t, grant.ExpiresAt, current.ExpiresAt)
+		require.Equal(t, grant.LastProgress, current.LastProgress)
+		require.Equal(t, grant.HeldAt, current.HeldAt)
+		require.Equal(t, grant.PausedAt, current.PausedAt)
+		require.Equal(t, grant.Deadline, current.Deadline)
+		require.Greater(t, current.HistoryBytes, grant.HistoryBytes)
+		due, err := replacement.store.ListDueJobLifecycles(grant.Deadline, nil, 2)
+		require.NoError(t, err)
+		require.Len(t, due.Runs, 1)
+		require.Equal(t, "alpha", due.Runs[0].TenantID)
+		resumed := genericProposal(t, replacement, "resume", db.JobCommand{Control: &db.ControlJob{
 			TenantID: "alpha", RunID: "r", Actor: "operator", Change: djob.JobControlChange{ExpectedRevision: 1, Resume: true},
 		}})
+		active := resumed.Job.Run.Lifecycle
+		require.NotNil(t, active)
+		require.True(t, active.PausedAt.IsZero())
+		require.Equal(t, grant.HeldAt.Add(grant.Policy.MaxResourceHoldTime), active.Deadline)
+		due, err = replacement.store.ListDueJobLifecycles(grant.Deadline, nil, 2)
+		require.NoError(t, err)
+		require.Empty(t, due.Runs)
 	}
 	select {
 	case err := <-done:

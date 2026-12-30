@@ -24,6 +24,9 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	s := status.Convert(apiError(err))
 	data, _ := protojson.Marshal(s.Proto())
 	w.Header().Set("Content-Type", "application/json")
+	if s.Code() == codes.ResourceExhausted && s.Message() == jobIngressBusy {
+		w.Header().Set("Retry-After", "1")
+	}
 	if s.Code() == codes.Unauthenticated {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}

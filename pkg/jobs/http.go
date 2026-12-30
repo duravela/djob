@@ -66,7 +66,8 @@ func CallbackHandler(backend Backend, authenticate func(*http.Request) (string, 
 			var rejection *db.CommandRejection
 			if errors.As(err, &rejection) {
 				switch rejection.Code {
-				case "quota_exceeded", "backpressure":
+				case "quota_exceeded", "backpressure", "lifecycle_limit":
+					w.Header().Set("Retry-After", "1")
 					status = http.StatusTooManyRequests
 				case "not_found":
 					status = http.StatusNotFound

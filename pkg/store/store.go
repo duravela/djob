@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/duravela/djob/pkg/commit"
 	"github.com/duravela/djob/pkg/db"
 	"github.com/duravela/djob/pkg/pool"
+	"github.com/prometheus/client_golang/prometheus"
 	"go.etcd.io/etcd/client/pkg/v3/fileutil"
 	"go.etcd.io/etcd/server/v3/etcdserver/api/snap"
 	"go.etcd.io/raft/v3/raftpb"
@@ -336,7 +336,7 @@ func (jq *Store) ProposeCommand(ctx context.Context, cmd db.Command) (map[string
 		return nil, fmt.Errorf("encoding failed: %w", err)
 	}
 
-	release, err := jq.reserveProposal(buf.Len())
+	release, err := jq.reserveClassifiedProposal(buf.Len(), cmd.Type == db.CmdDeleteJob)
 	if err != nil {
 		return nil, err
 	}

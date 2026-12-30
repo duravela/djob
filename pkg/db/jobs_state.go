@@ -242,6 +242,10 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult) erro
 	r := &JobResult{}
 	var err error
 	switch {
+	case c.Lifecycle != nil:
+		err = changeLifecycle(tx, &s, command, *c.Lifecycle, r)
+	case c.ExpireLifecycle != nil:
+		err = expireLifecycle(tx, &s, command, *c.ExpireLifecycle, r)
 	case c.Control != nil:
 		err = controlJob(tx, &s, command, *c.Control, r)
 	case c.Park != nil:
@@ -459,17 +463,17 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult) erro
 	case c.Renew != nil:
 		err = renewJob(tx, &s, command.At, *c.Renew, r)
 	case c.Yield != nil:
-		err = yieldJob(tx, &s, command.At, *c.Yield, r)
+		err = yieldJob(tx, &s, command, *c.Yield, r)
 	case c.Advance != nil:
-		err = advanceJob(tx, &s, command.At, *c.Advance, r)
+		err = advanceJob(tx, &s, command, *c.Advance, r)
 	case c.CompleteAction != nil:
 		err = completeJobAction(tx, &s, command.At, *c.CompleteAction, r)
 	case c.Signal != nil:
 		err = signalJob(tx, &s, command.At, *c.Signal, r)
 	case c.Cancel != nil:
-		err = cancelJob(tx, &s, command.At, *c.Cancel, r)
+		err = cancelJob(tx, &s, command, *c.Cancel, r)
 	case c.Expire != nil:
-		err = expireJob(tx, &s, command.At, *c.Expire, r)
+		err = expireJob(tx, &s, command, *c.Expire, r)
 	case c.Wake != nil:
 		err = wakeJob(tx, &s, command.At, *c.Wake, r)
 	case c.ResolveResource != nil:
@@ -480,7 +484,13 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult) erro
 	if err != nil {
 		return err
 	}
+	if err := guardLifecycle(command, r, len(s) == 0); err != nil {
+		return err
+	}
 	if err := settleJobDependencies(tx, &s); err != nil {
+		return err
+	}
+	if err := accountLifecycles(tx, &s, command, r); err != nil {
 		return err
 	}
 	if err := accountJobChanges(tx, &s); err != nil {

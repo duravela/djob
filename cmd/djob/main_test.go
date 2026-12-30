@@ -117,3 +117,16 @@ func TestCLISecurityErrorsDoNotStartRaftOrExposeCredentials(t *testing.T) {
 		require.True(t, os.IsNotExist(err))
 	}
 }
+
+func TestCLIRejectsJobIngressBoundsBeforeOpeningStorage(t *testing.T) {
+	for _, args := range [][]string{
+		{"--jobs-ingress-global-concurrent", "0"}, {"--jobs-ingress-subject-requests", "-1"},
+		{"--jobs-ingress-tenant-bytes", "131071"}, {"--jobs-ingress-keys", "65537"},
+	} {
+		dir := filepath.Join(t.TempDir(), "unopened")
+		err := run(t.Context(), append([]string{"--data-dir", dir}, args...), io.Discard)
+		require.ErrorContains(t, err, "job ingress")
+		_, err = os.Stat(dir)
+		require.True(t, os.IsNotExist(err))
+	}
+}

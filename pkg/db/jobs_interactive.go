@@ -53,16 +53,20 @@ func validController(id string) bool {
 	return true
 }
 
-func controlJob(tx *bbolt.Tx, s *jobChanges, command StateCommand, c ControlJob, r *JobResult) error {
-	at := command.At
-	v := c.Change
+func controlOperationCount(v djob.JobControlChange) int {
 	n := 0
 	for _, selected := range []bool{v.Launch != nil, v.Pause, v.Resume, v.Phase != nil, v.Handover != nil, v.Dependency != nil, v.Signal != nil, v.Cancel != nil, v.OperatorCancel != nil} {
 		if selected {
 			n++
 		}
 	}
-	if n != 1 || !validIdentity(c.TenantID) || !validIdentity(c.RunID) || !validController(c.Actor) {
+	return n
+}
+
+func controlJob(tx *bbolt.Tx, s *jobChanges, command StateCommand, c ControlJob, r *JobResult) error {
+	at := command.At
+	v := c.Change
+	if controlOperationCount(v) != 1 || !validIdentity(c.TenantID) || !validIdentity(c.RunID) || !validController(c.Actor) {
 		return reject("invalid", "expected a tenant, run, authenticated subject and one control operation")
 	}
 	if l := v.Launch; l != nil {
@@ -94,7 +98,7 @@ func controlJob(tx *bbolt.Tx, s *jobChanges, command StateCommand, c ControlJob,
 		if !managedJob(run) || run.Status.Terminal() || run.CancelRequested {
 			return reject("not_ready", "operator cancellation requires an active controlled run")
 		}
-		if err := requestJobCancellation(tx, s, at, CancelJob{TenantID: c.TenantID, RunID: c.RunID, Reason: op.Reason}, r, true); err != nil {
+		if err := requestJobCancellation(tx, s, command, CancelJob{TenantID: c.TenantID, RunID: c.RunID, Reason: op.Reason}, r, true); err != nil {
 			return err
 		}
 		s.put(jobResolutionsBucket, command.RequestID, &JobResolution{RequestID: command.RequestID, TenantID: c.TenantID, RunID: c.RunID, Actor: c.Actor, Reason: op.Reason, Status: r.Run.Status, At: at})
@@ -104,7 +108,7 @@ func controlJob(tx *bbolt.Tx, s *jobChanges, command StateCommand, c ControlJob,
 		return deliverJobEvent(tx, s, at, SignalJob{TenantID: c.TenantID, RunID: c.RunID, EventID: m.EventID, Key: m.Key, Data: m.Data}, r, true)
 	}
 	if v.Cancel != nil {
-		return requestJobCancellation(tx, s, at, CancelJob{TenantID: c.TenantID, RunID: c.RunID, Reason: v.Cancel.Reason}, r, true)
+		return requestJobCancellation(tx, s, command, CancelJob{TenantID: c.TenantID, RunID: c.RunID, Reason: v.Cancel.Reason}, r, true)
 	}
 	if run.Status.Terminal() || run.CancelRequested {
 		return reject("not_ready", "cannot change a finished or cancelling run")

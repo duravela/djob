@@ -48,7 +48,8 @@ func (c *cluster) checkStorageReport(i int) {
 	if err := json.Unmarshal(output, &report); err != nil {
 		c.t.Fatal(err)
 	}
-	if report.Format != 11 || report.AppliedIndex == 0 || report.Records == 0 {
+	// Launching a governed generic run activates the v28 lifecycle format.
+	if report.Format != 21 || report.AppliedIndex == 0 || report.Records == 0 {
 		c.t.Fatalf("missing checkpoint metadata: %+v", report)
 	}
 	counts := make(map[string]uint64)

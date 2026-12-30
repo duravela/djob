@@ -41,7 +41,8 @@ func (q *DB) ListDispatchJobs(after []byte, limit int, skipTenants []string) (Jo
 	err := q.db.View(func(tx *bbolt.Tx) error {
 		cursor := tx.Bucket(jobReadyBucket).Cursor()
 		key, value := pageStart(cursor, after)
-		for key != nil && len(page.Entries) < limit {
+		inspected := 0
+		for key != nil && inspected < limit {
 			if len(key) < 4 {
 				return fmt.Errorf("invalid ready job tenant key")
 			}
@@ -66,7 +67,14 @@ func (q *DB) ListDispatchJobs(after []byte, limit int, skipTenants []string) (Jo
 			if run.TenantID != tenant || run.Status != JobReady {
 				return fmt.Errorf("inconsistent ready job index")
 			}
-			page.Entries = append(page.Entries, JobRecordEntry{Record: JobRecord{Run: run}, Cursor: bytes.Clone(key)})
+			inspected++
+			eligible, err := lifecycleDispatchCapacity(tx, run)
+			if err != nil {
+				return err
+			}
+			if eligible {
+				page.Entries = append(page.Entries, JobRecordEntry{Record: JobRecord{Run: run}, Cursor: bytes.Clone(key)})
+			}
 			page.NextCursor = bytes.Clone(key)
 			key, value = cursor.Next()
 		}
@@ -76,4 +84,26 @@ func (q *DB) ListDispatchJobs(after []byte, limit int, skipTenants []string) (Jo
 		return nil
 	})
 	return page, err
+}
+
+// Advisory only. A stale page cannot authorize work. The claim transaction
+// rechecks the counters and the actual cost of its receipt.
+func lifecycleDispatchCapacity(tx *bbolt.Tx, run *JobRun) (bool, error) {
+	l := run.Lifecycle
+	if l == nil {
+		return true, nil
+	}
+	p, err := lifecyclePolicy(tx, run.TenantID)
+	if err != nil {
+		return false, err
+	}
+	u, err := lifecycleUsage(tx, run.TenantID)
+	if err != nil {
+		return false, err
+	}
+	charge := 8192 + jobReceiptPayloadBytes(&JobResult{Run: run})
+	return !l.Stopped && !l.Elapsed && run.AttemptCount < l.Policy.MaxAttempts &&
+		l.HistoryBytes <= l.Policy.MaxHistoryBytes && charge <= l.Policy.MaxHistoryBytes-l.HistoryBytes &&
+		u.HistoryBytes <= p.MaxTenantHistoryBytes && charge <= p.MaxTenantHistoryBytes-u.HistoryBytes &&
+		u.Running < p.MaxRunning && (len(run.Resources) == 0 || u.HeldResources < p.MaxHeldResources && uint64(len(run.Resources)) <= p.MaxHeldResources-u.HeldResources), nil
 }

@@ -17,6 +17,7 @@ and reports what happened at the external system.
 | Follow a long operation | [operation/1](../handlers/OPERATIONS.md) | Submission receipt, provider ID, deadline and observations |
 | Coordinate limited resources | SetPhase, JobWait and JobWaitRelease | Pinned requirements, extra constraints and owned resource epochs |
 | Delegate | DependOn and Handover | A completion slot and the current controller subject |
+| Limit cost and duration | [Inspect and manage grants](LIFECYCLE_API.md) | Pinned limits, next deadline, cumulative work and tenant usage |
 
 ## Start paused and hand off a report
 
@@ -170,33 +171,25 @@ success or safe repetition from a local timeout.
 
 ## Operating limits
 
-**A healthy worker can renew a paused reservation indefinitely.** An
-unowned pause can persist indefinitely too. No handler executes while
-paused. The conversation idle timeout and operation deadline take effect
-when the handler runs again. Each renewal writes a durable receipt and
-changes `LastTransition`, even when the job has made no progress.
+A paused session still holds its resources until verified cleanup. A
+resource-free pause can survive without a worker. Both have a deadline.
+By default the engine allows at most one hour paused and 30 minutes of
+continuous resource ownership, even if a worker keeps renewing. For example,
+a run holding a bus for 25 minutes when paused has at most five minutes
+of that reservation left. Resume preserves the original hold clock.
 
-| Existing control | What it bounds | What can still grow |
-| --- | --- | --- |
-| Tenant and group `MaxRunning` | Concurrent claims, including held sessions | Time per claim, parked runs |
-| Tenant `MaxPendingRuns` and `MaxStoredRuns` | Pending work including pauses and unresolved outcomes, and total retained runs respectively | Attempts, actions and receipts per run |
-| Inbox and activation limits | Retained record counts and payload bytes, including consumed events until cleanup | Other history, database and log bytes |
-| Worker `MaxDecisions` | Handler calls in one attempt | Work across releases and claims, time in a wait |
+[Bounded lifecycles](LIFECYCLES.md) cover queued, active, waiting and
+paused jobs. The worker's per-attempt decision limit still applies.
+Run-level work and history limits survive new attempts. Tenant limits
+also cover concurrent claims, pause requests, pending jobs, retained
+actions and blocked resources. A handler timeout can fire earlier.
+If a provider operation needs time for cancellation or reconciliation,
+allow for it inside the grant. Expiry cannot establish what the provider did.
 
-Set finite [tenant limits](../../../pkg/db/jobs_limits.go) before admitting
-shared workloads. Zero leaves those limits open. Lowering a limit stops
-further growth in that metric and allows settlement and cleanup. Use a
-trigger and finite runs for recurring work. For a long export, use
-callbacks and a deadline. Release resources between observations only
-when the provider can continue safely without exclusivity.
-
-Monitor the age of open runs, pauses and held reservations separately.
-Inspect the attempt start time and control change history when assessing
-an idle session. Use the cancellation and resolution procedures above
-for abandoned work. The current engine has no operator-enforced run
-lifetime, cumulative work budget or per-tenant receipt byte ceiling.
-Protect ingress separately, including reads and signals, and preserve
-capacity for cancellation, result recording, reconciliation and cleanup.
+Use the [operator API](LIFECYCLE_API.md) for audited changes and the
+[ingress settings](../../../pkg/server/INGRESS.md) for request budgets.
+An older run with no grant can still wait indefinitely. Inspect and
+adopt it explicitly during rollout.
 
 ## Choose a resource boundary
 
@@ -300,15 +293,11 @@ optional parent and dependency. Reads are local and may lag. Requests
 share the Jobs receipt namespace. Reuse a request ID exclusively for
 one immutable mutation.
 
-Take a verified snapshot and upgrade every controller before enabling
-control requests or release waits. Install compatible handler and driver
-versions on eligible workers first. The first replicated control, internal
-park or release wait activates command version 27 and database format 20,
-including rejected commands that reach the state machine. Existing records
-decode with absent optional fields. Ordinary waits keep their original
-version and retention semantics. Older controllers reject the activated
-format. Do not downgrade against activated data. Recovery requires compatible
-binaries, the existing recovery hold and reconciliation of pending work.
+Follow the [upgrade and recovery procedure](LIFECYCLES.md#upgrade-and-recovery)
+before resuming traffic. The first v28 run command activates format 21,
+including ordinary launches and rejected commands that reach the state
+machine. The v27 control and release-wait records remain readable. Worker
+protocol versions and the public Jobs protobuf schema are unchanged.
 
 ## Executable checks
 
@@ -320,6 +309,6 @@ the boundaries above.
 
 ```sh
 go test -race ./pkg/db ./pkg/jobs ./pkg/server ./sdk/go/... \
-  -run 'Test(Interactive|JobHandle|Handle|Await|PhaseRelease|Operation|WorkerDependency|JobDependency|Conversation)'
+  -run 'Test(Lifecycle|JobLifecycle|JobIngress|Interactive|JobHandle|Handle|Await|PhaseRelease|Operation|WorkerDependency|JobDependency|Conversation)'
 ./scripts/test-workspace.sh
 ```

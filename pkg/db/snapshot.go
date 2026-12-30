@@ -195,6 +195,9 @@ func (q *DB) replaceSnapshot(index uint64, load func(*bbolt.Tx) error) error {
 		if err := initializeJobState(tx); err != nil {
 			return err
 		}
+		if err := initializeJobLifecycle(tx); err != nil {
+			return err
+		}
 		if err := initializeJobTriggerState(tx); err != nil {
 			return err
 		}

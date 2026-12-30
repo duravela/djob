@@ -18,6 +18,12 @@ import (
 
 func launchOperation(t *testing.T, b *testBackend, cfg handlers.OperationInput, binding db.JobBinding) {
 	t.Helper()
+	prepareOperation(t, b, cfg, binding)
+	launch(t, b, "t", "report", "r")
+}
+
+func prepareOperation(t *testing.T, b *testBackend, cfg handlers.OperationInput, binding db.JobBinding) {
+	t.Helper()
 	state(t, b, db.JobCommand{PutTenant: &db.PutJobTenant{Tenant: db.JobTenant{ID: "t"}}})
 	for _, id := range binding.Resources {
 		state(t, b, db.JobCommand{PutResource: &db.PutJobResource{Spec: db.ResourceSpec{ID: id, Duplex: "half", Capacity: 1}}})
@@ -31,7 +37,6 @@ func launchOperation(t *testing.T, b *testBackend, cfg handlers.OperationInput, 
 		TenantID: "t", ID: "report", Runtime: db.StepRuntime, BindingID: binding.ID,
 		Handler: "operation", HandlerVersion: "1", Input: input,
 	}}})
-	launch(t, b, "t", "report", "r")
 }
 
 func TestOperationHTTPAcceptedAndCallbackRequireConfirmedResult(t *testing.T) {

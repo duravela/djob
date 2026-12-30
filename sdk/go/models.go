@@ -90,6 +90,7 @@ type JobAction struct {
 // State is logical application state. Sockets and driver sessions are local to
 // an attempt; persisting State never proves a remote device session survived.
 type JobRun struct {
+	Lifecycle         *JobLifecycle    `json:",omitempty"`
 	Control           *JobControlState `json:",omitempty"`
 	Dependency        *JobDependency   `json:",omitempty"`
 	Dependents        []string         `json:",omitempty"`

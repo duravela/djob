@@ -32,6 +32,18 @@ func (s *jobsServer) membershipHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, status.Error(codes.InvalidArgument, "membership queries do not accept parameters"))
 		return
 	}
+	// The quorum barrier precedes decoding. Reserve the full body allowance
+	// for a change before issuing that probe.
+	size := 0
+	if r.Method == http.MethodPost {
+		size = 8192
+	}
+	done, err := s.admitJob(r.Context(), p, "", size, false)
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	defer done()
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	if _, err = s.membership.ReadBarrier(ctx); err != nil {

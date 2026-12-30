@@ -47,6 +47,11 @@ func (s *Store) ListDueJobTimers(at time.Time, after []byte, limit int) (db.JobR
 	defer s.mu.RUnlock()
 	return s.db.ListDueJobTimers(at, after, limit)
 }
+func (s *Store) ListDueJobLifecycles(at time.Time, after []byte, limit int) (db.JobRunPage, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.db.ListDueJobLifecycles(at, after, limit)
+}
 
 func (s *Store) GetJobRecord(query db.JobRecordQuery) (db.JobRecord, error) {
 	s.mu.RLock()

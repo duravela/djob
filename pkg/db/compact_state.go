@@ -40,6 +40,7 @@ func validateCompactSchema(tx *bbolt.Tx) (uint64, byte, error) {
 		{deadlineVersionKey, [][]byte{runDeadlinesBucket}, 1, channelVersion >= 3},
 		{retryVersionKey, [][]byte{retryDueBucket, pendingCountsBucket}, 1, channelVersion >= 4},
 		{jobStateVersionKey, jobStateBuckets, 1, format >= 2},
+		{jobLifecycleVersionKey, jobLifecycleBuckets, 1, format >= 21},
 		{jobTriggerVersionKey, jobTriggerBuckets, 1, format >= 3},
 		{jobActivationVersionKey, [][]byte{jobActivationsBucket}, 1, format >= 4},
 		{jobQuotaVersionKey, [][]byte{jobLimitsBucket, jobUsageBucket}, 1, format >= 5},

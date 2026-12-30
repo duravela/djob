@@ -30,6 +30,8 @@ func Hash(v djob.View) (djob.Decision, error) {
 
 The [conversation client](conversation/README.md) lets an application or agent launch a job, send commands and inspect individual replies through the Jobs v1 HTTPS API. The built-in `conversation/1` handler checks operations against a pinned definition. Both packages use only the standard library and this SDK.
 
+New generic runs have a [bounded lifecycle](conversation/LIFECYCLES.md). The [operator API](conversation/LIFECYCLE_API.md) exposes current tenant usage, deadlines, policy revisions, renewal, revocation and legacy adoption.
+
 Business packages can depend on this SDK alone. A company worker assembles handlers and drivers in a `djob.Registry` and supplies it through `worker.Config.Registry`. Embedded applications can also use `server.Config.JobRegistry`. The engine's `pkg/jobs` retains aliases for its existing extension contracts; storage aliases the SDK's plain value types. Durable commands, validation, persistence and authorization stay in the engine.
 
 Use [the company-worker example](../../examples/company-worker/README.md) for independent execution, [company-node](../../examples/company-node/README.md) for embedding for company code placement. Supplied MQTT, HTTP and Modbus integrations stay optional. A company driver may keep a temporary session within one attempt and must establish quiescence before the runtime releases a reserved resource.

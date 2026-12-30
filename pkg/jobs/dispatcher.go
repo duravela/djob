@@ -122,7 +122,9 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 		}
 		d.cursor = bytes.Clone(entry.Cursor)
 		key := dispatchKey{run.TenantID, run.ID}
-		if d.pending[key] || d.activeTenants[run.TenantID] >= d.cfg.MaxPerTenant || !d.worker.Supports(*run) {
+		// Avoid proposing a rejected claim on every tick while expiry is
+		// queued. Only the FSM can actually expire the grant or allow work.
+		if d.pending[key] || d.activeTenants[run.TenantID] >= d.cfg.MaxPerTenant || lifecycleDue(run) || !d.worker.Supports(*run) {
 			d.mu.Unlock()
 			continue
 		}
@@ -148,7 +150,8 @@ func expectedAdmission(err error) bool {
 		return false
 	}
 	switch rejection.Code {
-	case "not_ready", "resource_busy", "channel_busy", "quota_exceeded", "stale_owner", "not_found":
+	case "not_ready", "resource_busy", "channel_busy", "quota_exceeded", "stale_owner", "not_found",
+		"lifecycle_expired", "lifecycle_limit":
 		return true
 	}
 	return false

@@ -85,7 +85,9 @@ A [persistent handle](sdk/go/conversation/README.md#reconnect-to-any-provisioned
 
 For example, a service submits an export and receives HTTP 202. The [operation handler](sdk/go/handlers/OPERATIONS.md) records the provider ID. Hours later a callback wakes the job and the driver checks the actual result. A job that protects a selected device keeps its reservation by default. A handler that can safely start a new session can explicitly quiesce and release at a wait.
 
-The [interactive job guide](sdk/go/conversation/INTERACTIONS.md) covers controlled launch, pause and resume, resource phases, child completion, transfer between callers and recovery. **Upgrade every controller before enabling these controls.** Their first use activates Raft command version 27 and database format 20. Ordinary launches, waits and existing worker protocol versions remain supported.
+[Interactive jobs](sdk/go/conversation/INTERACTIONS.md) have a [bounded lifecycle](sdk/go/conversation/LIFECYCLES.md). By default a new run gets 24 hours, with earlier stops after six hours without progress, one hour paused or 30 minutes continuously holding a resource. A worker heartbeat extends none of these clocks. Operators can [inspect, extend eligible grants and revoke work](sdk/go/conversation/LIFECYCLE_API.md). [API admission limits](pkg/server/INGRESS.md) reserve capacity for cancellation and recovery.
+
+**Upgrade all controllers before resuming job traffic.** Ordinary run mutations, scheduled launches and worker transitions can activate Raft command version 28 and database format 21. Existing runs retain their behavior until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
 
 ## What survives a failure
 

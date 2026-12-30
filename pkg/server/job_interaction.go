@@ -52,6 +52,24 @@ func interactionObject(obj *structpb.Struct) bool {
 	return true
 }
 
+func readJobJSON(w http.ResponseWriter, r *http.Request, body any) (int, error) {
+	kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || kind != "application/json" || r.URL.RawQuery != "" {
+		return 0, invalidHTTP("expected application/json without query parameters")
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAPIRequestBytes))
+	if err != nil {
+		return 0, status.Error(codes.ResourceExhausted, "cannot read request within 128 KiB")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var obj structpb.Struct
+	if (protojson.UnmarshalOptions{RecursionLimit: 12}).Unmarshal(data, &obj) != nil || !interactionObject(&obj) || dec.Decode(body) != nil {
+		return 0, invalidHTTP("expected one valid job request")
+	}
+	return len(data), nil
+}
+
 func (s *jobsServer) interactionRequest(w http.ResponseWriter, r *http.Request, body any, ref *interactionRef, role APIRole) (*apiCredential, error) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Vary", "Authorization")
@@ -59,18 +77,10 @@ func (s *jobsServer) interactionRequest(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		return nil, err
 	}
-	kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || kind != "application/json" || r.URL.RawQuery != "" {
-		return nil, invalidHTTP("expected application/json without query parameters")
+	if _, err := readJobJSON(w, r, body); err != nil {
+		return nil, err
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAPIRequestBytes))
-	if err != nil {
-		return nil, status.Error(codes.ResourceExhausted, "cannot read request within 128 KiB")
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	var obj structpb.Struct
-	if (protojson.UnmarshalOptions{RecursionLimit: 12}).Unmarshal(data, &obj) != nil || !interactionObject(&obj) || dec.Decode(body) != nil || apiID(ref.RunID) != nil {
+	if apiID(ref.RunID) != nil {
 		return nil, invalidHTTP("expected one valid job request and a run_id")
 	}
 	ref.TenantID, err = jobScope(p, ref.TenantID, role, false, false, false, false)
@@ -105,7 +115,14 @@ func (s *jobsServer) jobControlHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ref := &jp.Reference{Kind: jp.Kind_RUN, TenantId: q.TenantID, Id: q.RunID}
 	op := &db.ControlJob{TenantID: q.TenantID, RunID: q.RunID, Actor: p.subject, Change: q.Change}
-	ack, err := s.commitJobMutation(r.Context(), &meta, ref, &db.JobCommand{Control: op})
+	job := &db.JobCommand{Control: op}
+	done, err := s.admitJob(r.Context(), p, q.TenantID, 0, job.RecoveryWork())
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	defer done()
+	ack, err := s.commitJobMutation(r.Context(), &meta, ref, job)
 	if err != nil {
 		writeAPIError(w, err)
 		return
@@ -121,10 +138,17 @@ func (s *jobsServer) jobControlHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *jobsServer) jobInteractionHTTP(w http.ResponseWriter, r *http.Request) {
 	var q interactionRef
-	if _, err := s.interactionRequest(w, r, &q, &q, APIReader); err != nil {
+	p, err := s.interactionRequest(w, r, &q, &q, APIReader)
+	if err != nil {
 		writeAPIError(w, err)
 		return
 	}
+	done, err := s.admitJob(r.Context(), p, q.TenantID, 0, false)
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	defer done()
 	rec, err := s.backend.GetJobRecord(db.JobRecordQuery{Kind: db.JobRunRecord, TenantID: q.TenantID, ID: q.RunID})
 	if err != nil {
 		writeAPIError(w, err)

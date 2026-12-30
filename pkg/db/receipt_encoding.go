@@ -17,6 +17,43 @@ type configurationCompactionReceiptResult struct {
 	ConfigurationReceiptCompaction *JobConfigurationReceiptCompaction
 }
 
+// Exact storage projection of a verified no-op acknowledgement at capacity.
+// Keep the original receipt index and compaction lifecycle. No payload was
+// accepted by this envelope, so replay needs only these public identifiers.
+type deliveryReceipt struct {
+	Run        *deliveryRun
+	Event      *deliveryEvent
+	Activation *deliveryActivation
+}
+type deliveryRun struct {
+	TenantID, ID string
+	Step         uint64
+	Status       JobStatus
+}
+type deliveryEvent struct{ TenantID, RunID, ID string }
+type deliveryActivation struct {
+	TenantID, RunID, TriggerID, Source, EventID string
+	TriggerRevision                             uint64
+}
+
+func deliveryProjection(r StateResult) any {
+	c, err := compactReceiptFor(r)
+	if err != nil || c == nil || !reflect.DeepEqual(r.Job, c.result().Job) {
+		return r
+	}
+	j := &deliveryReceipt{}
+	if c.HasRun {
+		j.Run = &deliveryRun{c.TenantID, c.RunID, c.Step, c.Status}
+	}
+	if c.EventID != "" {
+		j.Event = &deliveryEvent{c.TenantID, c.RunID, c.EventID}
+	}
+	if c.ActivationID != "" {
+		j.Activation = &deliveryActivation{c.TenantID, c.RunID, c.TriggerID, c.Source, c.ActivationID, c.TriggerRevision}
+	}
+	return maintenanceReceipt[deliveryReceipt]{r.RequestID, r.Fingerprint, j}
+}
+
 type identityReceipt struct {
 	RequestID   string
 	Fingerprint [32]byte
@@ -46,6 +83,9 @@ func storedStateReceipt(r StateResult) any {
 	// Additional fields, including future fields, always use the full envelope.
 	if !reflect.ValueOf(outer).IsZero() {
 		return r
+	}
+	if j := r.Job; j.Run != nil && j.Run.Definition.ID == "" || j.Activation != nil && j.Activation.AcceptedAt.IsZero() {
+		return deliveryProjection(r)
 	}
 	if r.Job.Deletion != nil {
 		rest := *r.Job

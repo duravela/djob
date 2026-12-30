@@ -115,9 +115,11 @@ waits yield and can resume on a different worker.
 Deploy the handler before launching this definition and retain its version
 while runs are outstanding. Existing Jobs v1 events, waits, action records
 and receipts carry all state for an ordinary conversation. The optional
-[interactive controls](INTERACTIONS.md) have a separate activation and
-upgrade requirement. They include revision-checked handover and pause,
-explicit resource phases and durable child completion.
+[interactive controls](INTERACTIONS.md) include revision-checked handover
+and pause, explicit resource phases and durable child completion.
+Ordinary launches also receive a [bounded grant](LIFECYCLES.md).
+[Upgrade all controllers](LIFECYCLES.md#upgrade-and-recovery) before
+resuming workloads.
 
 ## Reconnect to any provisioned job
 
@@ -169,7 +171,8 @@ return consume(final.Result)
 `AwaitReply` waits for one action outcome and returns `ErrNoReply` if the run
 ends before authorizing that action. Both stop on API errors or caller context
 cancellation. Only an explicit `Cancel` requests job cancellation. A paused or
-waiting run can outlive any number of client deadlines.
+waiting run can outlive client deadlines. Its [engine deadline](LIFECYCLE_API.md)
+still applies when all clients disconnect.
 
 For history, call `job.History(ctx, conversation.Actions, 16, "")` and pass
 each nonempty `NextPageToken` to the next call. Use `conversation.Attempts`

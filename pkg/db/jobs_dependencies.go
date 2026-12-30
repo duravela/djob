@@ -137,7 +137,7 @@ func settleJobDependencies(tx *bbolt.Tx, s *jobChanges) error {
 			continue
 		}
 		run := w.value.(*JobRun)
-		if !knownTerminalJob(run) {
+		if !knownTerminalJob(run) && !(run.Status == JobUnknown && run.Lifecycle != nil && run.Lifecycle.Stopped) {
 			continue
 		}
 		if dependencyPending(run) && run.Dependency.Status == "" {
@@ -153,6 +153,11 @@ func settleJobDependencies(tx *bbolt.Tx, s *jobChanges) error {
 			child.Dependents = slices.Delete(child.Dependents, i, i+1)
 			s.put(jobRunsBucket, key, child)
 			run.Dependency = nil
+		}
+		if !knownTerminalJob(run) {
+			// A stopped parent no longer consumes its own prerequisite, but
+			// cannot notify its dependents until its outcome is resolved.
+			continue
 		}
 		for _, id := range run.Dependents {
 			parent, err := readRecord[JobRun](tx, jobRunsBucket, jobKey(run.TenantID, id))

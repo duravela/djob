@@ -60,6 +60,15 @@ func newRuntimeMetrics(s *topLevelServer) *runtimeMetrics {
 	m.registry.MustRegister(newReleaseRuntimeCollector(s))
 	m.registry.MustRegister(newAdmissionMetricsCollector(s.admission))
 	m.registry.MustRegister(newRuntimeResourcesCollector())
+	ingress := s.jobs.ingress
+	for kind, lane := range map[string]*jobLane{
+		"ordinary": ingress.ordinary, "cancellation": ingress.cancellation, "recovery": ingress.recovery, "callback": ingress.callback,
+	} {
+		m.registry.MustRegister(prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name: "djob_job_ingress_refused_total", Help: "Local Jobs API admission refusals before backend access",
+			ConstLabels: prometheus.Labels{"kind": kind},
+		}, func() float64 { return float64(lane.refused.Load()) }))
+	}
 	m.consoleSessions = newConsoleSessionMetrics(m.registry)
 	m.executions = newExecutionMetrics(m.registry)
 	m.actions = newActionMetrics(m.registry)

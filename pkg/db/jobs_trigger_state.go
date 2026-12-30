@@ -273,7 +273,29 @@ func (q *DB) JobTriggerCapacity(tenant, id string) (capacity int, err error) {
 		}
 		capacity = max(0, min(MaxTenantScheduledPending-all, trigger.MaxPending-own))
 		capacity, err = tenantJobCapacity(tx, tenant, capacity)
-		return err
+		if err != nil || capacity == 0 || trigger.Event != nil || tx.Bucket(metadataBucket).Get(formatKey)[0] < 21 {
+			return err
+		}
+		// Calendar occurrences share the pinned template and one trigger
+		// receipt. Each costs one run, independent of the occurrence time.
+		// Defer the whole batch if the remaining history cannot fit it.
+		p, err := lifecyclePolicy(tx, tenant)
+		if err != nil {
+			return err
+		}
+		u, err := lifecycleUsage(tx, tenant)
+		if err != nil {
+			return err
+		}
+		runID := JobOccurrenceRunID(tenant, id, trigger.Revision, trigger.NextAt)
+		run := trigger.Template.newRun(tenant, runID, trigger.NextAt)
+		charge := lifecycleCharge(run, &JobResult{Trigger: trigger}, true)
+		if charge > p.MaxHistoryBytes || u.HistoryBytes >= p.MaxTenantHistoryBytes {
+			capacity = 0
+		} else {
+			capacity = int(min(uint64(capacity), (p.MaxTenantHistoryBytes-u.HistoryBytes)/charge))
+		}
+		return nil
 	})
 	return
 }

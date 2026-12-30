@@ -319,6 +319,20 @@ func tenantJobCapacity(tx *bbolt.Tx, tenant string, capacity int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if tx.Bucket(metadataBucket).Get(formatKey)[0] >= 21 {
+		p, err := lifecyclePolicy(tx, tenant)
+		if err != nil {
+			return 0, err
+		}
+		u, err := lifecycleUsage(tx, tenant)
+		if err != nil {
+			return 0, err
+		}
+		if u.HistoryBytes >= p.MaxTenantHistoryBytes {
+			return 0, nil
+		}
+		capacity = limitJobCapacity(capacity, u.Pending, p.MaxPending)
+	}
 	capacity = limitJobCapacity(capacity, usage.PendingRuns, limits.MaxPendingRuns)
 	return limitJobCapacity(capacity, usage.StoredRuns, limits.MaxStoredRuns), nil
 }

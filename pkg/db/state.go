@@ -38,8 +38,9 @@ const (
 	OIDCSessionCommandVersion                uint32 = 25
 	OIDCContinuityCommandVersion             uint32 = 26
 	InteractiveJobCommandVersion             uint32 = 27
-	CurrentCommandVersion                           = InteractiveJobCommandVersion
-	CurrentDatabaseFormat                    byte   = 20 // Interactive run controls and phase boundaries.
+	JobLifecycleCommandVersion               uint32 = 28
+	CurrentCommandVersion                           = JobLifecycleCommandVersion
+	CurrentDatabaseFormat                    byte   = 21 // Bounded job lifecycles and tenant accounting.
 )
 
 var (

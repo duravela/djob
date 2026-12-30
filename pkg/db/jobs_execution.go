@@ -207,7 +207,8 @@ func renewJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c RenewJob, r *JobResul
 	return nil
 }
 
-func yieldJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c YieldJob, r *JobResult) error {
+func yieldJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c YieldJob, r *JobResult) error {
+	at := cmd.At
 	run, err := ownedJob(tx, c.JobOwner, at)
 	if err != nil {
 		return err
@@ -216,6 +217,7 @@ func yieldJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c YieldJob, r *JobResul
 		return reject("effect_uncertain", "only a resource-free checkpoint with known effects can yield")
 	}
 	before := *run
+	stopIfElapsed(run, cmd)
 	run.Status, run.LastTransition = JobReady, at
 	run.ReadySince = at
 	if pausePending(run) {
@@ -223,6 +225,9 @@ func yieldJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c YieldJob, r *JobResul
 	}
 	if run.CancelRequested {
 		run.Status = JobCancelled
+		if run.Lifecycle != nil && run.Lifecycle.Stopped && run.ActionCount > 0 {
+			run.Status = JobUnknown
+		}
 	}
 	if err := endJobAttempt(tx, s, run, at, run.Status); err != nil {
 		return err
@@ -255,7 +260,8 @@ func nextJobEventExcept(tx *bbolt.Tx, run *JobRun, consumed string) (*JobEvent, 
 	return readRecord[JobEvent](tx, jobEventsBucket, string(v))
 }
 
-func advanceJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c AdvanceJob, r *JobResult) error {
+func advanceJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c AdvanceJob, r *JobResult) error {
+	at := cmd.At
 	run, err := ownedJob(tx, c.JobOwner, at)
 	if err != nil {
 		return err
@@ -326,6 +332,9 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c AdvanceJob, r *JobR
 			return reject("invalid", "wait requires a correlation key or future timer")
 		}
 		run.Status, run.WaitKey, run.WakeAt = JobWaiting, c.WaitKey, c.WakeAt
+		if l := run.Lifecycle; l != nil && !run.WakeAt.IsZero() && run.WakeAt.Before(l.NextPollAt) {
+			run.WakeAt = l.NextPollAt
+		}
 		if c.ReleaseOnWait {
 			if !c.Quiescent {
 				return reject("not_quiescent", "releasing a wait requires driver quiescence")
@@ -340,12 +349,12 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c AdvanceJob, r *JobR
 			}
 		}
 		// The consumed signal is still in Bolt until staged writes commit.
-		// Only v27 can create control state, spawn a child or release a wait.
+		// Control state, a spawned child, a release or a grant prove v27 or later.
 		// Preserve the original outcome when replaying legacy v8 runs.
 		consumed := ""
 		// A child completion with the same ID as a queued inbox message
 		// has an empty previous wait key and cannot consume that message.
-		if before.WaitKey != "" && (c.ReleaseOnWait || before.Control != nil || before.ParentID != "") {
+		if before.WaitKey != "" && (c.ReleaseOnWait || before.Control != nil || before.ParentID != "" || before.Lifecycle != nil) {
 			consumed = c.EventID
 		}
 		event, err := nextJobEventExcept(tx, run, consumed)
@@ -369,7 +378,14 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c AdvanceJob, r *JobR
 		if run.CancelRequested && c.Status == JobSucceeded {
 			return reject("cancel_requested", "a cancelled workflow must retain its cancellation intent")
 		}
+		stopIfElapsed(run, cmd)
 		run.Status, run.Result, run.Error = c.Status, bytes.Clone(c.Result), c.Error
+		if run.Lifecycle != nil && run.Lifecycle.Stopped && run.ActionCount == 0 && c.Status == JobSucceeded {
+			run.Status, run.Result, run.Error = JobCancelled, nil, run.Lifecycle.Reason
+		}
+		if run.Lifecycle != nil && run.Lifecycle.Stopped && run.ActionCount > 0 {
+			run.Status = JobUnknown
+		}
 		if !c.Quiescent {
 			run.Status = JobUnknown
 		}
@@ -516,11 +532,12 @@ func deliverJobEvent(tx *bbolt.Tx, s *jobChanges, at time.Time, c SignalJob, r *
 	return nil
 }
 
-func cancelJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c CancelJob, r *JobResult) error {
-	return requestJobCancellation(tx, s, at, c, r, false)
+func cancelJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c CancelJob, r *JobResult) error {
+	return requestJobCancellation(tx, s, cmd, c, r, false)
 }
 
-func requestJobCancellation(tx *bbolt.Tx, s *jobChanges, at time.Time, c CancelJob, r *JobResult, controlled bool) error {
+func requestJobCancellation(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c CancelJob, r *JobResult, controlled bool) error {
+	at := cmd.At
 	if len(c.Reason) > 4096 {
 		return reject("invalid", "cancellation reason is too long")
 	}
@@ -538,6 +555,7 @@ func requestJobCancellation(tx *bbolt.Tx, s *jobChanges, at time.Time, c CancelJ
 			run.Status = JobCancelled
 			run.LastTransition = later(run.LastTransition, at)
 		}
+		stopIfElapsed(run, cmd)
 		// Intent has its own timestamp. It must not make an in-flight known
 		// action result or renewal stale solely by winning consensus first.
 		saveJobRun(s, &before, run)
@@ -562,7 +580,8 @@ func wakeJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c WakeJob, r *JobResult)
 	return nil
 }
 
-func expireJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c ExpireJob, r *JobResult) error {
+func expireJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ExpireJob, r *JobResult) error {
+	at := cmd.At
 	run, err := readRecord[JobRun](tx, jobRunsBucket, jobKey(c.TenantID, c.RunID))
 	if err != nil {
 		return err
@@ -574,7 +593,8 @@ func expireJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c ExpireJob, r *JobRes
 		return reject("not_due", "job ownership has not expired")
 	}
 	before := *run
-	unsafe := len(run.Resources) != 0 || (run.PendingAction != nil && (run.PendingAction.Status == EffectAuthorized || run.PendingAction.Status == EffectUnknown))
+	stopIfElapsed(run, cmd)
+	unsafe := (run.Lifecycle != nil && run.Lifecycle.Stopped && run.ActionCount > 0) || len(run.Resources) != 0 || (run.PendingAction != nil && (run.PendingAction.Status == EffectAuthorized || run.PendingAction.Status == EffectUnknown))
 	if err := releaseJobResources(tx, s, run, at, false, true); err != nil {
 		return err
 	}
