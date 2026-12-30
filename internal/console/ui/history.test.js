@@ -97,6 +97,7 @@ test('late record responses cannot restore a closed selection or replace another
 test('summary payloads, uncertain actions and untrusted record text retain their meaning', () => {
   const run = {definition: {id: 'job', revision: '9007199254740993', handler: 'handler', handler_version: '1'}, status: 'unknown', summary: true, error: '<img src=x onerror=alert(1)>'};
   const overview = runOverview(run);
+  assert.match(runOverview({...run, status: 'paused'}), /live attempt may still hold resources/);
   assert.match(overview, /external outcome is uncertain/);
   assert.match(overview, /Payloads are omitted/);
   assert.doesNotMatch(overview, /<summary>Checkpoint state|<summary>Result|<img/);

@@ -361,7 +361,9 @@ func (c *client) execute(ctx context.Context, command wire.Command) (wire.Result
 		effect := djob.Effect{Status: djob.EffectFailed}
 		if err != nil {
 			effect.Error = err.Error()
-		} else if ctx.Err() != nil {
+		} else if deadline, ok := ctx.Deadline(); ctx.Err() != nil || (ok && !time.Now().Before(deadline)) {
+			// A factory can finish at the absolute deadline before the
+			// cancellation callback has run. No external call has started.
 			effect.Error = "worker action expired before I/O"
 		} else {
 			ctx = context.WithValue(ctx, authorityKey{}, command.Gateways)

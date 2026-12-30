@@ -142,7 +142,7 @@ function renderShell() {
       <header class="page-heading"><div><h1>${e(p.label)}</h1><p>${e(p.description)}</p></div>
         <div class="actions">${button('refresh', 'Refresh')}${state.page==='deployments'&&platform()&&state.tenant?button('release-plan-form','Promote or roll back'):''}${state.page === 'workers' && platform() && state.tenant ? '<a class="button" data-record-link href="' + e(routeHref('enrollments')) + '">Manage worker access</a>' : ''}${state.page === 'jobs' && writable() ? button('company-forms', 'New from company form') : ''}${canCreate ? button('create', state.page === 'deployments' ? 'New deployment' : state.page === 'enrollments' ? 'Enroll worker' : 'New ' + ({definition: 'job', trigger: 'schedule', grant: 'grant'}[p.field] || p.field), '', true) : ''}</div>
       </header>
-      ${state.workerRelease ? '<section class="history" aria-label="Worker release filter"><p>Outstanding runs for release ' + code(state.workerRelease) + '. Includes queued, running, waiting and unknown work.</p><a class="button" data-record-link href="' + e(recordURL('deployments', state.tenant, state.workerRelease)) + '">Inspect release</a> <a class="button" data-record-link href="' + e(recordURL('runs', state.tenant)) + '">All runs</a></section>' : ''}
+      ${state.workerRelease ? '<section class="history" aria-label="Worker release filter"><p>Outstanding runs for release ' + code(state.workerRelease) + '. Includes queued, running, waiting, paused and unknown work.</p><a class="button" data-record-link href="' + e(recordURL('deployments', state.tenant, state.workerRelease)) + '">Inspect release</a> <a class="button" data-record-link href="' + e(recordURL('runs', state.tenant)) + '">All runs</a></section>' : ''}
       <p id="page-error" class="error" role="alert" hidden></p>
       ${!p.global && !state.tenant ? `<section class="empty"><h2>Choose a tenant workspace</h2><p>Open a tenant by ID, or provision one from Tenants.</p><a class="button" href="${e(routeHref('tenants', ''))}">View tenants</a></section>`
         : state.page === 'usage' ? '<div id="usage-browser"></div>'
@@ -281,7 +281,7 @@ async function loadWorkers(index) {
   } catch (err) { if (generation === state.generation) alertIn('page-error', [state.routeError, err.message].filter(Boolean).join(' ')); }
   finally { if (generation === state.generation) { state.loading = false; renderWorkers(); } }
 }
-function capabilityNames(versions, limit = 3) {
+function capabilityNames(versions, limit = 6) {
   const all = versions || [];
   return all.length ? all.slice(0, limit).map(v => code(v.name + '@' + v.version)).join('<br>') + (all.length > limit ? `<br><span class="hint">+${all.length - limit} more</span>` : '') : '<span class="hint">None reported</span>';
 }
@@ -565,7 +565,7 @@ function editor(kind, record = null, defaults = {}) {
     form += `<div data-mode="calendar">${select('missed_policy', 'Missed occurrences', timing.missed_policy || 'coalesce', [['coalesce', 'Coalesce to the latest occurrence'], ['skip', 'Skip outside the grace window'], ['replay', 'Replay a bounded catch-up window']])}</div>`;
     form += `<div data-mode="calendar" data-policy="skip">${field('misfire_grace', 'Grace window (seconds)', seconds(timing.misfire_grace_ns) || '1', {required: true})}</div>`;
     form += `<div data-mode="calendar" data-policy="replay">${field('catch_up', 'Maximum catch-up runs', timing.catch_up_limit || '32', {required: true})}</div>`;
-    form += field('max_pending', 'Maximum pending runs', d.max_pending || '32', {required: true, help: '1..128 per trigger. Ready, running, waiting and unknown work occupy slots.'}) + checkbox('paused', 'Start paused', d.paused);
+    form += field('max_pending', 'Maximum pending runs', d.max_pending || '32', {required: true, help: '1..128 per trigger. Ready, running, waiting, paused and unknown work occupy slots.'}) + checkbox('paused', 'Start paused', d.paused);
   }
   state.editor = {kind, record, defaults, tenant: state.tenant};
   const label = {definition: 'job', trigger: 'schedule', grant: 'resource grant', limits: 'run limits', configuration_limits: 'configuration limits'}[kind] || kind;

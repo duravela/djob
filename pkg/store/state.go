@@ -17,6 +17,14 @@ type stateRequestKey struct {
 // Retrying requires the same ID and payload, including timestamps and tokens.
 // A CommandRejection is an expected state conflict; it does not stop Raft.
 func (s *Store) ProposeStateCommand(ctx context.Context, command db.StateCommand) (db.StateResult, error) {
+	if j := command.Job; j != nil && (j.Lifecycle != nil || j.ExpireLifecycle != nil || j.Launch != nil || j.Control != nil ||
+		j.Activate != nil || j.Materialize != nil || j.Claim != nil || j.Renew != nil || j.Advance != nil ||
+		j.CompleteAction != nil || j.Park != nil || j.Yield != nil || j.Cancel != nil || j.Signal != nil ||
+		j.Wake != nil || j.Expire != nil || j.Resolve != nil || j.Purge != nil) {
+		// The API timestamp is a retry identity and may be historical.
+		// Only the controller clock may grant new lifecycle time.
+		command.JobObservedAt = time.Now().UTC()
+	}
 	if err := command.Validate(); err != nil {
 		return db.StateResult{}, err
 	}
@@ -40,7 +48,7 @@ func (s *Store) ProposeStateCommand(ctx context.Context, command db.StateCommand
 	if err != nil {
 		return db.StateResult{}, fmt.Errorf("encode state command: %w", err)
 	}
-	release, err := s.reserveProposal(len(data))
+	release, err := s.reserveStateProposal(len(data), command)
 	if err != nil {
 		return db.StateResult{}, err
 	}

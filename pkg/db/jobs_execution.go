@@ -52,7 +52,19 @@ func changeJobQuotas(tx *bbolt.Tx, s *jobChanges, run *JobRun, add bool) error {
 	return nil
 }
 
-func claimJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c ClaimJob, r *JobResult) error {
+// An older controller may have marked a paused timer ready based on the
+// caller's clock. A fresh claim must still observe a due timer or a real
+// inbox event before allocating capacity. This read never consumes the event.
+func claimWakeReady(tx *bbolt.Tx, run *JobRun, observed time.Time) (bool, error) {
+	if !observed.Before(run.WakeAt) {
+		return true, nil
+	}
+	event, err := nextJobEvent(tx, run)
+	return event != nil, err
+}
+
+func claimJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ClaimJob, r *JobResult) error {
+	at := cmd.At
 	if !validIdentity(c.TenantID) || !validIdentity(c.RunID) || !validIdentity(c.AttemptID) || !validIdentity(c.OwnerID) || !c.LeaseUntil.After(at) || c.LeaseUntil.Sub(at) > time.Hour {
 		return reject("invalid", "claim requires tenant, run, fresh attempt and owner identities, and a future lease of at most one hour")
 	}
@@ -61,8 +73,17 @@ func claimJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c ClaimJob, r *JobResul
 		return err
 	}
 	before := *run
-	if run.Status != JobReady || run.OwnerID != "" || run.CancelRequested {
+	if run.Status != JobReady || run.OwnerID != "" || run.CancelRequested || (run.PendingAction != nil && run.PendingAction.SessionLost) {
 		return reject("not_ready", "job is not ready to claim")
+	}
+	if !run.WakeAt.IsZero() && tx.Bucket(metadataBucket).Get(formatKey)[0] >= jobCoordinationFormat {
+		ready, err := claimWakeReady(tx, run, lifecycleTime(cmd))
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return reject("not_ready", "wait needs a matching event or due timer")
+		}
 	}
 	if at.Before(run.LastTransition) {
 		return reject("stale_time", "claim predates the run's last transition")
@@ -132,7 +153,7 @@ func ownedJob(tx *bbolt.Tx, owner JobOwner, at time.Time) (*JobRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !validIdentity(owner.OwnerID) || run.OwnerID != owner.OwnerID || run.AttemptID != owner.AttemptID || (run.Status != JobRunning && run.Status != JobWaiting) {
+	if !validIdentity(owner.OwnerID) || run.OwnerID != owner.OwnerID || run.AttemptID != owner.AttemptID || (run.Status != JobRunning && run.Status != JobWaiting && run.Status != JobPaused) {
 		return nil, reject("stale_owner", "job attempt or owner incarnation changed")
 	}
 	if at.Before(run.LastTransition) {
@@ -207,19 +228,33 @@ func renewJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c RenewJob, r *JobResul
 	return nil
 }
 
-func yieldJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c YieldJob, r *JobResult) error {
+// Even a confirmed effect cannot authorize another decision after the driver
+// lost its session. Keep the owner available for cleanup and unknown completion.
+func actionBlocksContinuation(a *JobAction) bool {
+	return a != nil && (a.Status == EffectAuthorized || a.Status == EffectUnknown || a.SessionLost)
+}
+
+func yieldJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c YieldJob, r *JobResult) error {
+	at := cmd.At
 	run, err := ownedJob(tx, c.JobOwner, at)
 	if err != nil {
 		return err
 	}
-	if len(run.Resources) != 0 || (run.PendingAction != nil && (run.PendingAction.Status == EffectAuthorized || run.PendingAction.Status == EffectUnknown)) {
+	if len(run.Resources) != 0 || actionBlocksContinuation(run.PendingAction) {
 		return reject("effect_uncertain", "only a resource-free checkpoint with known effects can yield")
 	}
 	before := *run
+	stopIfElapsed(run, cmd)
 	run.Status, run.LastTransition = JobReady, at
 	run.ReadySince = at
+	if pausePending(run) {
+		run.Status = JobPaused
+	}
 	if run.CancelRequested {
 		run.Status = JobCancelled
+		if run.Lifecycle != nil && run.Lifecycle.Stopped && run.ActionCount > 0 {
+			run.Status = JobUnknown
+		}
 	}
 	if err := endJobAttempt(tx, s, run, at, run.Status); err != nil {
 		return err
@@ -230,18 +265,30 @@ func yieldJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c YieldJob, r *JobResul
 }
 
 func nextJobEvent(tx *bbolt.Tx, run *JobRun) (*JobEvent, error) {
+	return nextJobEventExcept(tx, run, "")
+}
+
+func nextJobEventExcept(tx *bbolt.Tx, run *JobRun, consumed string) (*JobEvent, error) {
+	if dependencyPending(run) {
+		return dependencyEvent(run)
+	}
 	if run.WaitKey == "" {
 		return nil, nil
 	}
 	prefix := []byte(jobKey(run.TenantID, run.ID, run.WaitKey))
-	k, v := tx.Bucket(jobEventKeysBucket).Cursor().Seek(prefix)
+	cursor := tx.Bucket(jobEventKeysBucket).Cursor()
+	k, v := cursor.Seek(prefix)
+	if consumed != "" && bytes.Equal(v, []byte(jobKey(run.TenantID, run.ID, consumed))) {
+		k, v = cursor.Next()
+	}
 	if k == nil || !bytes.HasPrefix(k, prefix) {
 		return nil, nil
 	}
 	return readRecord[JobEvent](tx, jobEventsBucket, string(v))
 }
 
-func advanceJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c AdvanceJob, r *JobResult) error {
+func advanceJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c AdvanceJob, r *JobResult) error {
+	at := cmd.At
 	run, err := ownedJob(tx, c.JobOwner, at)
 	if err != nil {
 		return err
@@ -253,7 +300,7 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c AdvanceJob, r *JobR
 	if len(c.State) > 1<<20 || len(c.Input) > 1<<20 || len(c.Result) > 1<<20 || len(c.Error) > 4096 {
 		return reject("invalid", "checkpoint, action, and result limits exceeded")
 	}
-	if run.PendingAction != nil && (run.PendingAction.Status == EffectAuthorized || run.PendingAction.Status == EffectUnknown) {
+	if actionBlocksContinuation(run.PendingAction) {
 		if run.PendingAction.Status == EffectAuthorized || c.Kind != JobComplete || c.Status != JobUnknown {
 			return reject("effect_uncertain", "an unresolved effect cannot be replayed or hidden by a new checkpoint")
 		}
@@ -261,7 +308,22 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c AdvanceJob, r *JobR
 	if run.CancelRequested && c.Kind != JobComplete {
 		return reject("cancel_requested", "cancellation prevents further actions and checkpoints")
 	}
-	if c.EventID != "" {
+	// A release decision may already have closed the driver. Commit its
+	// quiescent boundary as paused, never resume a closed physical session.
+	if c.ReleaseOnWait && c.Kind != JobWait {
+		return reject("invalid", "release applies only to wait decisions")
+	}
+	if run.Status == JobPaused && !run.CancelRequested && !(c.Kind == JobComplete && c.Status == JobUnknown) {
+		return reject("pause_requested", "a parked attempt cannot advance")
+	}
+	if pausePending(run) && c.Kind != JobComplete && !c.ReleaseOnWait {
+		return reject("pause_requested", "pause prevents further actions and checkpoints")
+	}
+	if dependencyPending(run) {
+		if err := consumeDependency(run, at, c); err != nil {
+			return err
+		}
+	} else if c.EventID != "" {
 		event, err := readRecord[JobEvent](tx, jobEventsBucket, jobKey(run.TenantID, run.ID, c.EventID))
 		if err != nil {
 			return err
@@ -297,16 +359,38 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c AdvanceJob, r *JobR
 			return reject("invalid", "wait requires a correlation key or future timer")
 		}
 		run.Status, run.WaitKey, run.WakeAt = JobWaiting, c.WaitKey, c.WakeAt
-		if len(run.Resources) == 0 {
+		if l := run.Lifecycle; l != nil && !run.WakeAt.IsZero() && run.WakeAt.Before(l.NextPollAt) {
+			run.WakeAt = l.NextPollAt
+		}
+		if c.ReleaseOnWait {
+			if !c.Quiescent {
+				return reject("not_quiescent", "releasing a wait requires driver quiescence")
+			}
+			if err := releaseJobResources(tx, s, &before, at, true, false); err != nil {
+				return err
+			}
+		}
+		if len(run.Resources) == 0 || c.ReleaseOnWait {
 			if err := endJobAttempt(tx, s, run, at, JobWaiting); err != nil {
 				return err
 			}
 		}
-		event, err := nextJobEvent(tx, run)
+		// The consumed signal is still in Bolt until staged writes commit.
+		// Control state, a spawned child, a release or a grant prove v27 or later.
+		// Preserve the original outcome when replaying legacy v8 runs.
+		consumed := ""
+		// A child completion with the same ID as a queued inbox message
+		// has an empty previous wait key and cannot consume that message.
+		if before.WaitKey != "" && (c.ReleaseOnWait || before.Control != nil || before.ParentID != "" || before.Lifecycle != nil) {
+			consumed = c.EventID
+		}
+		event, err := nextJobEventExcept(tx, run, consumed)
 		if err != nil {
 			return err
 		}
-		if event != nil {
+		if pausePending(run) {
+			run.Status = JobPaused
+		} else if event != nil {
 			if run.OwnerID == "" {
 				run.Status = JobReady
 				run.ReadySince = at
@@ -321,7 +405,14 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c AdvanceJob, r *JobR
 		if run.CancelRequested && c.Status == JobSucceeded {
 			return reject("cancel_requested", "a cancelled workflow must retain its cancellation intent")
 		}
+		stopIfElapsed(run, cmd)
 		run.Status, run.Result, run.Error = c.Status, bytes.Clone(c.Result), c.Error
+		if run.Lifecycle != nil && run.Lifecycle.Stopped && run.ActionCount == 0 && c.Status == JobSucceeded {
+			run.Status, run.Result, run.Error = JobCancelled, nil, run.Lifecycle.Reason
+		}
+		if run.Lifecycle != nil && run.Lifecycle.Stopped && run.ActionCount > 0 {
+			run.Status = JobUnknown
+		}
 		if !c.Quiescent {
 			run.Status = JobUnknown
 		}
@@ -356,6 +447,7 @@ func completeJobAction(tx *bbolt.Tx, s *jobChanges, at time.Time, c CompleteJobA
 	}
 	action := *run.PendingAction
 	action.Status, action.Result, action.Error, action.FinishedAt = c.Status, bytes.Clone(c.Result), c.Error, at
+	action.SessionLost = c.SessionLost
 	run.PendingAction, run.LastTransition = &action, at
 	s.put(jobActionsBucket, jobActionKey(run.TenantID, run.ID, c.Sequence), &action)
 	saveJobRun(s, &before, run)
@@ -420,12 +512,19 @@ func releaseJobResources(tx *bbolt.Tx, s *jobChanges, run *JobRun, at time.Time,
 }
 
 func signalJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c SignalJob, r *JobResult) error {
+	return deliverJobEvent(tx, s, at, c, r, false)
+}
+
+func deliverJobEvent(tx *bbolt.Tx, s *jobChanges, at time.Time, c SignalJob, r *JobResult, controlled bool) error {
 	if !validIdentity(c.EventID) || !validIdentity(c.Key) || len(c.Data) > 1<<20 {
 		return reject("invalid", "event identity, correlation key and data of at most 1 MiB are required")
 	}
 	run, err := readRecord[JobRun](tx, jobRunsBucket, jobKey(c.TenantID, c.RunID))
 	if err != nil {
 		return err
+	}
+	if !controlled && managedJob(run) {
+		return reject("resource_denied", "use the current controller and revision")
 	}
 	key := jobKey(c.TenantID, c.RunID, c.EventID)
 	if tx.Bucket(jobEventsBucket).Get([]byte(key)) != nil {
@@ -461,7 +560,12 @@ func signalJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c SignalJob, r *JobRes
 	return nil
 }
 
-func cancelJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c CancelJob, r *JobResult) error {
+func cancelJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c CancelJob, r *JobResult) error {
+	return requestJobCancellation(tx, s, cmd, c, r, false)
+}
+
+func requestJobCancellation(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c CancelJob, r *JobResult, controlled bool) error {
+	at := cmd.At
 	if len(c.Reason) > 4096 {
 		return reject("invalid", "cancellation reason is too long")
 	}
@@ -470,12 +574,16 @@ func cancelJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c CancelJob, r *JobRes
 		return err
 	}
 	before := *run
+	if !controlled && managedJob(run) {
+		return reject("resource_denied", "use the current controller and revision")
+	}
 	if !run.Status.Terminal() && !run.CancelRequested {
 		run.CancelRequested, run.CancelRequestedAt, run.CancelReason = true, at, c.Reason
 		if run.OwnerID == "" {
 			run.Status = JobCancelled
 			run.LastTransition = later(run.LastTransition, at)
 		}
+		stopIfElapsed(run, cmd)
 		// Intent has its own timestamp. It must not make an in-flight known
 		// action result or renewal stale solely by winning consensus first.
 		saveJobRun(s, &before, run)
@@ -500,7 +608,8 @@ func wakeJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c WakeJob, r *JobResult)
 	return nil
 }
 
-func expireJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c ExpireJob, r *JobResult) error {
+func expireJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ExpireJob, r *JobResult) error {
+	at := cmd.At
 	run, err := readRecord[JobRun](tx, jobRunsBucket, jobKey(c.TenantID, c.RunID))
 	if err != nil {
 		return err
@@ -512,7 +621,8 @@ func expireJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c ExpireJob, r *JobRes
 		return reject("not_due", "job ownership has not expired")
 	}
 	before := *run
-	unsafe := len(run.Resources) != 0 || (run.PendingAction != nil && (run.PendingAction.Status == EffectAuthorized || run.PendingAction.Status == EffectUnknown))
+	stopIfElapsed(run, cmd)
+	unsafe := (run.Lifecycle != nil && run.Lifecycle.Stopped && run.ActionCount > 0) || len(run.Resources) != 0 || actionBlocksContinuation(run.PendingAction)
 	if err := releaseJobResources(tx, s, run, at, false, true); err != nil {
 		return err
 	}
@@ -524,10 +634,14 @@ func expireJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c ExpireJob, r *JobRes
 	}
 	run.Status, run.LastTransition = JobReady, at
 	run.ReadySince = at
-	if unsafe {
+	if run.PendingAction != nil && run.PendingAction.SessionLost {
+		run.Status, run.Error = JobUnknown, "driver session could not continue"
+	} else if unsafe {
 		run.Status, run.Error = JobUnknown, "ownership expired; remote effects or session state may be uncertain"
 	} else if run.CancelRequested {
 		run.Status = JobCancelled
+	} else if pausePending(run) {
+		run.Status = JobPaused
 	}
 	if err := endJobAttempt(tx, s, run, at, JobUnknown); err != nil {
 		return err

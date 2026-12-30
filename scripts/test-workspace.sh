@@ -19,4 +19,6 @@ if [[ ${#modules[@]} -eq 0 ]]; then
   exit 1
 fi
 
+# go test runs only a subset of the vet analyzers.
+go vet "${modules[@]}"
 exec go test -race -count=1 -timeout=5m "$@" "${modules[@]}"

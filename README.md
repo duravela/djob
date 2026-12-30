@@ -69,6 +69,28 @@ In the [shared bus test](pkg/jobs/worker_test.go), two tenants use the same bus.
 
 Holding the reservation costs capacity. It also explains why I care about the duration of a whole conversation when sizing a deployment. Timing the individual requests misses the wait in the middle.
 
+## Let a caller choose the next command
+
+An agent or application can start a `conversation/1` job, select a meter, inspect the reply and choose which register to read. The [Go client](sdk/go/conversation/README.md) addresses each command by run and turn. The worker keeps the gateway reservation while the caller decides. A caller that disconnects can retrieve the first reply by turn number.
+
+The [integration test](pkg/server/job_conversation_test.go) uses the authenticated Jobs API and a simulated gateway. A second tenant tries to use the same bus in the gap between commands. Its job gets the bus after the conversation ends. A separate test races two callers for one turn and counts the requests received by an HTTP service.
+
+```sh
+go test -race -count=1 -v ./pkg/server ./pkg/jobs -run '^TestConversation'
+```
+
+## Leave a job running and come back to it
+
+A [persistent handle](sdk/go/conversation/README.md#reconnect-to-any-provisioned-job) identifies a run by tenant and ID. A caller can disconnect, inspect action and event history, request a pause, or wait for the final outcome from another process. A worker can also suspend a parent until another job finishes. The caller decides what to do next. Only a committed authorization lets a driver perform an action.
+
+For example, a service submits an export and receives HTTP 202. The [operation handler](sdk/go/handlers/OPERATIONS.md) records the provider ID. Hours later a callback wakes the job and the driver checks the actual result. A job that protects a selected device keeps its reservation by default. A handler that can safely start a new session can explicitly quiesce and release at a wait.
+
+[Interactive jobs](sdk/go/conversation/INTERACTIONS.md) have a [bounded lifecycle](sdk/go/conversation/LIFECYCLES.md). By default a new run gets 24 hours, with earlier stops after six hours without progress, one hour paused or 30 minutes continuously holding a resource. A worker heartbeat extends none of these clocks. Operators can [inspect, extend eligible grants and revoke work](sdk/go/conversation/LIFECYCLE_API.md). [API admission limits](pkg/server/INGRESS.md) reserve capacity for cancellation and recovery.
+
+Use [AwaitResult](sdk/go/conversation/README.md#large-terminal-results) for large terminal payloads. The SDK exposes temporary [retry hints](sdk/go/conversation/README.md#handling-http-429) without retrying mutations. The dispatcher skips occupied devices and the engine [records why a grant expired](sdk/go/conversation/LIFECYCLES.md#expiry-diagnostics). Full receipts remain available after primary cleanup unless an operator explicitly compacts them or enables [automatic receipt retention](pkg/scheduler/RECEIPT_RETENTION.md).
+
+**Upgrade all controllers before resuming job traffic.** Run mutations, scheduled launches, worker transitions and purges can activate Raft command version 30 and database format 23. Upgrade independent workers as well to enforce operation deadlines through driver setup. Ungoverned runs remain outside lifecycle accounting until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
+
 ## What survives a failure
 
 The action, the job and the resource each have their own state. The first two cases below are the reason I find that useful.

@@ -3,7 +3,9 @@ package db
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"time"
 
 	"go.etcd.io/bbolt"
 )
@@ -38,10 +40,12 @@ func (q *DB) ListDispatchJobs(after []byte, limit int, skipTenants []string) (Jo
 		skipped[id] = true
 	}
 	page := JobRecordPage{}
+	observed := time.Now() // Discovery hint only. The replicated claim uses its own observation.
 	err := q.db.View(func(tx *bbolt.Tx) error {
 		cursor := tx.Bucket(jobReadyBucket).Cursor()
 		key, value := pageStart(cursor, after)
-		for key != nil && len(page.Entries) < limit {
+		inspected := 0
+		for key != nil && inspected < limit {
 			if len(key) < 4 {
 				return fmt.Errorf("invalid ready job tenant key")
 			}
@@ -66,11 +70,111 @@ func (q *DB) ListDispatchJobs(after []byte, limit int, skipTenants []string) (Jo
 			if run.TenantID != tenant || run.Status != JobReady {
 				return fmt.Errorf("inconsistent ready job index")
 			}
-			page.Entries = append(page.Entries, JobRecordEntry{Record: JobRecord{Run: run}, Cursor: bytes.Clone(key)})
+			inspected++
+			eligible, err := lifecycleDispatchCapacity(tx, run)
+			if err != nil {
+				return err
+			}
+			if eligible && !run.WakeAt.IsZero() {
+				eligible, err = claimWakeReady(tx, run, observed)
+				if err != nil {
+					return err
+				}
+			}
+			if eligible {
+				eligible, err = dispatchResourcesAvailable(tx, run)
+				if err != nil {
+					return err
+				}
+			}
+			if eligible {
+				page.Entries = append(page.Entries, JobRecordEntry{Record: JobRecord{Run: run}, Cursor: bytes.Clone(key)})
+			}
 			page.NextCursor = bytes.Clone(key)
 			key, value = cursor.Next()
 		}
 		if key == nil {
+			page.NextCursor = nil
+		}
+		return nil
+	})
+	return page, err
+}
+
+// Advisory only. A stale page cannot authorize work. The claim transaction
+// rechecks the counters and the actual cost of its receipt.
+func lifecycleDispatchCapacity(tx *bbolt.Tx, run *JobRun) (bool, error) {
+	l := run.Lifecycle
+	if l == nil {
+		return true, nil
+	}
+	p, err := lifecyclePolicy(tx, run.TenantID)
+	if err != nil {
+		return false, err
+	}
+	u, err := lifecycleUsage(tx, run.TenantID)
+	if err != nil {
+		return false, err
+	}
+	charge := claimCharge(run)
+	return !l.Stopped && !l.Elapsed && run.AttemptCount < l.Policy.MaxAttempts &&
+		claimFits(run, l.HistoryBytes, l.Policy.MaxHistoryBytes) &&
+		u.HistoryBytes <= p.MaxTenantHistoryBytes && charge <= p.MaxTenantHistoryBytes-u.HistoryBytes &&
+		u.Running < p.MaxRunning && (len(run.Resources) == 0 || u.HeldResources < p.MaxHeldResources && uint64(len(run.Resources)) <= p.MaxHeldResources-u.HeldResources), nil
+}
+
+// The ready index includes jobs waiting for a shared device. Check grants,
+// resources and their underlying gateway in this same read transaction.
+// Nothing is reserved here. claimJob repeats every authoritative check.
+func dispatchResourcesAvailable(tx *bbolt.Tx, run *JobRun) (bool, error) {
+	for _, id := range run.Resources {
+		resource, err := grantedJobResource(tx, run.TenantID, id)
+		if err != nil {
+			var rejection *CommandRejection
+			if errors.As(err, &rejection) && rejection.Code == "resource_denied" {
+				return false, nil
+			}
+			return false, err
+		}
+		if resource.State != ResourceAvailable {
+			return false, nil
+		}
+		if id := resource.Spec.ChannelID; id != "" {
+			channel, err := readRecord[CommunicationChannel](tx, channelsBucket, id)
+			if err != nil {
+				return false, err
+			}
+			if channel.State != ChannelAvailable || channel.ActiveAttemptID != "" {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
+// ListUnfundedJobClaims is a bounded upgrade pass over the ready index.
+// v28 could admit impossible grants. v29 rejects them at admission and
+// schedules any subsequently exhausted grants on the regular due index.
+func (q *DB) ListUnfundedJobClaims(after []byte, limit int) (JobRunPage, error) {
+	if err := queryLimit(limit); err != nil {
+		return JobRunPage{}, err
+	}
+	var page JobRunPage
+	err := q.db.View(func(tx *bbolt.Tx) error {
+		cursor := tx.Bucket(jobReadyBucket).Cursor()
+		k, v := pageStart(cursor, after)
+		for n := 0; k != nil && n < limit; n++ {
+			run, err := readRecord[JobRun](tx, jobRunsBucket, string(v))
+			if err != nil {
+				return err
+			}
+			if exhaustedReadyRun(run) {
+				page.Runs = append(page.Runs, *run)
+			}
+			page.NextCursor = bytes.Clone(k)
+			k, v = cursor.Next()
+		}
+		if k == nil {
 			page.NextCursor = nil
 		}
 		return nil

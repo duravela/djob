@@ -110,7 +110,7 @@ func TestComputeJobNeedsNoDriverOrCommunicationResource(t *testing.T) {
 	b := newBackend(t)
 	prepare(t, b, "tenant", "batch", "hash", "", nil)
 	launch(t, b, "tenant", "hash", "r")
-	w := worker(t, b, Config{}, Registry{Handlers: map[Version]Handler{{"hash", "1"}: func(v View) (Decision, error) {
+	w := worker(t, b, Config{}, Registry{Handlers: map[Version]Handler{{Name: "hash", Version: "1"}: func(v View) (Decision, error) {
 		digest := sha256.Sum256(v.Run.Definition.Input)
 		return Decision{Kind: db.JobComplete, Status: db.JobSucceeded, Result: digest[:]}, nil
 	}}})
@@ -162,7 +162,7 @@ func TestHTTPConversationResumesCallbackAfterRestartWithoutResending(t *testing.
 		}
 		return Decision{}, fmt.Errorf("invalid checkpoint")
 	}
-	registry := Registry{Handlers: map[Version]Handler{{"report", "1"}: handler}, Drivers: map[Version]DriverFactory{{"http", "1"}: HTTPFactory(remote.Client())}}
+	registry := Registry{Handlers: map[Version]Handler{{Name: "report", Version: "1"}: handler}, Drivers: map[Version]DriverFactory{{Name: "http", Version: "1"}: HTTPFactory(remote.Client())}}
 	r, err := worker(t, b, Config{}, registry).Execute(context.Background(), "alpha", "r")
 	require.NoError(t, err)
 	require.True(t, r.Yielded)
@@ -193,7 +193,7 @@ func TestHTTPConversationResumesCallbackAfterRestartWithoutResending(t *testing.
 	require.Equal(t, 202, post("Bearer alpha-secret", body))
 	require.Equal(t, 202, post("Bearer alpha-secret", body))
 	require.Equal(t, 409, post("Bearer alpha-secret", `{"run_id":"r","event_id":"callback-1","key":"report-42","data":"Y2hhbmdlZA=="}`))
-	registry.Drivers[Version{"http", "1"}] = func(db.JobRun) (Driver, error) { return nil, fmt.Errorf("resume must not reopen the request driver") }
+	registry.Drivers[Version{Name: "http", Version: "1"}] = func(db.JobRun) (Driver, error) { return nil, fmt.Errorf("resume must not reopen the request driver") }
 	r, err = worker(t, b, Config{}, registry).Execute(context.Background(), "alpha", "r")
 	require.NoError(t, err)
 	require.Equal(t, db.JobSucceeded, r.Run.Status)
@@ -265,7 +265,7 @@ func TestConversationKeepsExclusiveBusAcrossCommandsRecoveryAndEventWait(t *test
 	factory := GatewayFactory(b, g.Factory, func(_ db.JobBinding, a Action) (string, []byte, error) {
 		return "fake", append([]byte(a.Operation+":"), a.Input...), nil
 	}, time.Second)
-	registry := Registry{Handlers: map[Version]Handler{{"collect", "1"}: handler}, Drivers: map[Version]DriverFactory{{"gateway", "1"}: factory}}
+	registry := Registry{Handlers: map[Version]Handler{{Name: "collect", Version: "1"}: handler}, Drivers: map[Version]DriverFactory{{Name: "gateway", Version: "1"}: factory}}
 	w := worker(t, b, Config{}, registry)
 	type reply struct {
 		result Result
@@ -389,7 +389,7 @@ func TestCleanupFailureBlocksResourceButKeepsKnownActionOutcome(t *testing.T) {
 	d := &testDriver{execute: func(context.Context, Action) Effect {
 		return Effect{Status: db.EffectSucceeded, Data: []byte("written")}
 	}, quiet: func(context.Context) error { return errors.New("quiet period not established") }}
-	w := worker(t, b, Config{}, Registry{Handlers: map[Version]Handler{{"job", "1"}: oneAction}, Drivers: map[Version]DriverFactory{{"test", "1"}: func(db.JobRun) (Driver, error) { return d, nil }}})
+	w := worker(t, b, Config{}, Registry{Handlers: map[Version]Handler{{Name: "job", Version: "1"}: oneAction}, Drivers: map[Version]DriverFactory{{Name: "test", Version: "1"}: func(db.JobRun) (Driver, error) { return d, nil }}})
 	r, err := w.Execute(context.Background(), "t", "r")
 	require.NoError(t, err)
 	require.Equal(t, db.JobUnknown, r.Run.Status)
@@ -434,7 +434,7 @@ func TestLostActionAcknowledgementsNeverRepeatDriverIO(t *testing.T) {
 		}
 		return nil
 	}}
-	w := worker(t, fault, Config{}, Registry{Handlers: map[Version]Handler{{"job", "1"}: oneAction}, Drivers: map[Version]DriverFactory{{"test", "1"}: func(db.JobRun) (Driver, error) {
+	w := worker(t, fault, Config{}, Registry{Handlers: map[Version]Handler{{Name: "job", Version: "1"}: oneAction}, Drivers: map[Version]DriverFactory{{Name: "test", Version: "1"}: func(db.JobRun) (Driver, error) {
 		return &testDriver{execute: func(context.Context, Action) Effect { io.Add(1); return Effect{Status: db.EffectSucceeded} }}, nil
 	}}})
 	r, err := w.Execute(context.Background(), "t", "r")
@@ -455,7 +455,7 @@ func TestMismatchedAuthorizationReceiptPreventsDriverCreation(t *testing.T) {
 		}
 		return nil
 	}}
-	w := worker(t, fault, Config{}, Registry{Handlers: map[Version]Handler{{"job", "1"}: oneAction}, Drivers: map[Version]DriverFactory{{"test", "1"}: func(db.JobRun) (Driver, error) { opened.Add(1); return nil, errors.New("must not open") }}})
+	w := worker(t, fault, Config{}, Registry{Handlers: map[Version]Handler{{Name: "job", Version: "1"}: oneAction}, Drivers: map[Version]DriverFactory{{Name: "test", Version: "1"}: func(db.JobRun) (Driver, error) { opened.Add(1); return nil, errors.New("must not open") }}})
 	_, err := w.Execute(context.Background(), "t", "r")
 	require.Error(t, err)
 	require.Zero(t, opened.Load())
@@ -482,7 +482,7 @@ func TestLeaseLossCancelsButNeverDetachesAnUncooperativeDriver(t *testing.T) {
 		<-release
 		return Effect{Status: db.EffectSucceeded}
 	}}
-	registry := Registry{Handlers: map[Version]Handler{{"job", "1"}: oneAction}, Drivers: map[Version]DriverFactory{{"test", "1"}: func(db.JobRun) (Driver, error) { return d, nil }}}
+	registry := Registry{Handlers: map[Version]Handler{{Name: "job", Version: "1"}: oneAction}, Drivers: map[Version]DriverFactory{{Name: "test", Version: "1"}: func(db.JobRun) (Driver, error) { return d, nil }}}
 	cfg := Config{LeaseDuration: 400 * time.Millisecond, SafetyMargin: 80 * time.Millisecond, RenewInterval: 40 * time.Millisecond, CommitTimeout: 100 * time.Millisecond, PollInterval: time.Millisecond}
 	cfg.OnExecution = func(o ExecutionObservation) { observations <- o }
 	w := worker(t, fault, cfg, registry)

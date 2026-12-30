@@ -36,6 +36,7 @@ type jobsServer struct {
 	deployments     *workercontrol.Reconciler
 	jp.UnimplementedJobsServer
 	backend            JobsBackend
+	ingress            *jobIngress
 	auth               *apiAuthorizer
 	validateTime       func(time.Time) error
 	inventory          func(string, time.Time) jp.WorkerInventory
@@ -47,14 +48,21 @@ type jobsServer struct {
 // NewJobsService requires explicit credentials even when legacy APIs are open.
 // Embedded HTTP gateways must use JobsHTTPHandler to preserve the actual header.
 func NewJobsService(backend JobsBackend, cfg APIAuthConfig) (jp.JobsServer, error) {
+	return NewJobsServiceWithIngress(backend, cfg, JobIngressConfig{})
+}
+
+// NewJobsServiceWithIngress configures the same bounded admission as NewServer.
+func NewJobsServiceWithIngress(backend JobsBackend, cfg APIAuthConfig, limits JobIngressConfig) (jp.JobsServer, error) {
+	ingress, err := newJobIngress(limits)
+	if err != nil {
+		return nil, err
+	}
 	auth, err := newAPIAuthorizer(&cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &jobsServer{backend: backend, auth: auth}, nil
+	return &jobsServer{backend: backend, auth: auth, ingress: ingress}, nil
 }
-
-func JobsHTTPHandler(next http.Handler) http.Handler { return SchedulerHTTPHandler(next) }
 
 func (s *jobsServer) authenticate(ctx context.Context) (*apiCredential, error) {
 	p, err := s.auth.authenticate(ctx)
@@ -141,14 +149,26 @@ func (s *jobsServer) Mutate(ctx context.Context, q *jp.MutationRequest) (*jp.Mut
 	if q == nil {
 		return nil, status.Error(codes.InvalidArgument, "mutation is required")
 	}
-	if proto.Size(q) > maxAPIRequestBytes {
+	size := proto.Size(q)
+	if size > maxAPIRequestBytes {
 		return nil, status.Error(codes.ResourceExhausted, "request exceeds 128 KiB")
 	}
 	job, ref, err := publicJobMutation(p, q)
 	if err != nil {
 		return nil, err
 	}
-	command, err := jobCommand(q.Command, ref.TenantId, job)
+	done, err := s.admitJob(ctx, p, ref.TenantId, size, job.RecoveryWork())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return s.commitJobMutation(ctx, q.Command, ref, job)
+}
+
+// All mutation surfaces use the same time bounds, receipt namespace,
+// fingerprint checks and compacted acknowledgement handling.
+func (s *jobsServer) commitJobCommand(ctx context.Context, meta *jp.Command, tenant string, job *db.JobCommand) (*db.JobResult, error) {
+	command, err := jobCommand(meta, tenant, job)
 	if err != nil {
 		return nil, err
 	}
@@ -186,20 +206,41 @@ func (s *jobsServer) Mutate(ctx context.Context, q *jp.MutationRequest) (*jp.Mut
 	if hashErr != nil || r.RequestID != command.RequestID || r.Fingerprint != hash || r.Job == nil {
 		return nil, status.Error(codes.Internal, "job receipt does not match request")
 	}
-	ack := &jp.MutationResponse{RequestId: q.Command.RequestId, Reference: ref}
-	if !jobAcknowledgement(ack, r.Job) {
+	return r.Job, nil
+}
+
+func (s *jobsServer) commitJobMutation(ctx context.Context, meta *jp.Command, ref *jp.Reference, job *db.JobCommand) (*jp.MutationResponse, error) {
+	result, err := s.commitJobCommand(ctx, meta, ref.TenantId, job)
+	if err != nil {
+		return nil, err
+	}
+	ack := &jp.MutationResponse{RequestId: meta.RequestId, Reference: ref}
+	if !jobAcknowledgement(ack, result) {
 		return nil, status.Error(codes.Internal, "job receipt has an unexpected record")
 	}
 	return ack, nil
 }
 
 func (s *jobsServer) Get(ctx context.Context, q *jp.GetRequest) (*jp.Record, error) {
+	return s.getJobRecord(ctx, q, false)
+}
+
+// The HTTP result projection uses the same authorization, admission and record
+// checks as Get. Apply the response budget to the requested fields only.
+func (s *jobsServer) getJobResult(ctx context.Context, q *jp.GetRequest) (*jp.Record, error) {
+	return s.getJobRecord(ctx, q, true)
+}
+
+func (s *jobsServer) getJobRecord(ctx context.Context, q *jp.GetRequest, resultOnly bool) (*jp.Record, error) {
 	p, err := s.authenticate(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if q == nil || q.Reference == nil {
 		return nil, status.Error(codes.InvalidArgument, "record reference is required")
+	}
+	if resultOnly && (q.Reference.Kind != jp.Kind_RUN || q.Summary) {
+		return nil, status.Error(codes.InvalidArgument, "expected a run reference without summary")
 	}
 	r := proto.Clone(q.Reference).(*jp.Reference)
 	global := r.Kind == jp.Kind_RESOURCE || (r.Kind == jp.Kind_RESOLUTION && r.TenantId == "" && p.tenantID == "")
@@ -211,6 +252,11 @@ func (s *jobsServer) Get(ctx context.Context, q *jp.GetRequest) (*jp.Record, err
 	if err != nil {
 		return nil, err
 	}
+	done, err := s.admitJob(ctx, p, r.TenantId, proto.Size(q), false)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	query, err := jobReferenceQuery(r)
 	if err != nil {
 		return nil, err
@@ -240,6 +286,17 @@ func (s *jobsServer) Get(ctx context.Context, q *jp.GetRequest) (*jp.Record, err
 			return nil, status.Error(codes.NotFound, "resolution does not exist")
 		}
 		out.Reference, out.GetResolution().RequestId = r, r.Id
+	}
+	if resultOnly {
+		run := out.GetRun()
+		if run == nil || run.Id != r.Id || run.Definition == nil {
+			return nil, status.Error(codes.Internal, "run does not match request")
+		}
+		d := run.Definition
+		out.Value = &jp.Record_Run{Run: &jp.Run{
+			Id: run.Id, Step: run.Step, Status: run.Status, Result: run.Result, Error: run.Error,
+			Definition: &jp.Definition{Id: d.Id, Revision: d.Revision, Handler: d.Handler, HandlerVersion: d.HandlerVersion},
+		}}
 	}
 	if proto.Size(out) > maxJobReplyBytes {
 		return nil, status.Error(codes.ResourceExhausted, "record exceeds response budget; request a summary and inspect actions separately")
@@ -319,6 +376,11 @@ func (s *jobsServer) List(ctx context.Context, q *jp.ListRequest) (*jp.ListRespo
 	if err != nil {
 		return nil, err
 	}
+	done, err := s.admitJob(ctx, p, tenant, proto.Size(q), false)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	kind := jobKind(q.Kind)
 	if kind == "" || q.Kind == jp.Kind_RESOLUTION || q.Kind == jp.Kind_LIMITS || q.Kind == jp.Kind_USAGE || q.Kind == jp.Kind_RETENTION || q.Kind == jp.Kind_CONFIGURATION_LIMITS || q.Kind == jp.Kind_CONFIGURATION_USAGE {
 		return nil, status.Error(codes.InvalidArgument, "unsupported list kind")
@@ -414,6 +476,9 @@ func (s *jobsServer) HTTPHandler() http.Handler {
 		mux.HandleFunc("POST /api/jobs/v1/console-sessions/{action}", s.sessions.http)
 	}
 	mux.HandleFunc("GET /api/jobs/v1/identity", s.identityHTTP)
+	mux.HandleFunc("POST /api/jobs/v1/control", s.jobControlHTTP)
+	mux.HandleFunc("POST /api/jobs/v1/interaction", s.jobInteractionHTTP)
+	s.registerLifecycleHTTP(mux)
 	mux.HandleFunc("GET /api/jobs/v1/cluster/members", s.membershipHTTP)
 	mux.HandleFunc("POST /api/jobs/v1/cluster/members", s.membershipHTTP)
 	mux.HandleFunc("GET /api/jobs/v1/workers", s.workersHTTP)
@@ -428,6 +493,7 @@ func (s *jobsServer) HTTPHandler() http.Handler {
 	}
 	mux.HandleFunc("POST /api/jobs/v1/mutate", jsonRPC(func() *jp.MutationRequest { return new(jp.MutationRequest) }, s.Mutate, func(r *http.Request, _ *jp.MutationRequest) error { return bind(r) }))
 	mux.HandleFunc("POST /api/jobs/v1/get", jsonRPC(func() *jp.GetRequest { return new(jp.GetRequest) }, s.Get, func(r *http.Request, _ *jp.GetRequest) error { return bind(r) }))
+	mux.HandleFunc("POST /api/jobs/v1/result", jsonRPC(func() *jp.GetRequest { return new(jp.GetRequest) }, s.getJobResult, func(r *http.Request, _ *jp.GetRequest) error { return bind(r) }))
 	mux.HandleFunc("POST /api/jobs/v1/list", jsonRPC(func() *jp.ListRequest { return new(jp.ListRequest) }, s.List, func(r *http.Request, _ *jp.ListRequest) error { return bind(r) }))
 	return JobsHTTPHandler(mux)
 }

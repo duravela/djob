@@ -27,6 +27,12 @@ func (s *jobsServer) identityHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, status.Error(codes.PermissionDenied, "job inspection requires a tenant reader, writer, operator, or a platform operator"))
 		return
 	}
+	done, err := s.admitJob(r.Context(), p, p.tenantID, 0, false)
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	defer done()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
 		Subject   string    `json:"subject"`

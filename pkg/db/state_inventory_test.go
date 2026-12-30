@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	djob "github.com/duravela/djob/sdk/go"
 	"github.com/stretchr/testify/require"
 	"go.etcd.io/bbolt"
 )
@@ -28,6 +29,10 @@ func TestStateInventoryFollowsDurableTransitionsAndSurvivesRestoreWithoutWrites(
 	h.ok(jc(JobCommand{Advance: &AdvanceJob{JobOwner: b, Kind: JobWait, WaitKey: "reply", State: []byte("private session")}}))
 	h.at = h.at.Add(time.Minute)
 	h.ok(jc(JobCommand{Expire: &ExpireJob{JobOwner: a, LeaseUntil: h.at}}))
+	h.job("t", "", "job", "")
+	paused := interactiveChange("writer", djob.JobControlChange{Launch: &djob.ControlledLaunch{DefinitionID: "job", DefinitionRevision: 1, Paused: true}})
+	paused.JobObservedAt = h.at
+	require.Equal(t, JobPaused, h.ok(paused).Job.Run.Status)
 	var before, after bytes.Buffer
 	require.NoError(t, h.db.Snapshot(&before))
 	stats, err := h.db.StateInventory(context.Background(), 100)
@@ -46,6 +51,7 @@ func TestStateInventoryFollowsDurableTransitionsAndSurvivesRestoreWithoutWrites(
 	require.EqualValues(t, 1, stats.Kinds[InventoryGatewayRuns].Counts[InventoryReady])
 	require.EqualValues(t, 1, stats.Kinds[InventoryGenericRuns].Counts[InventoryUnknown])
 	require.EqualValues(t, 1, stats.Kinds[InventoryGenericRuns].Counts[InventoryWaiting])
+	require.EqualValues(t, 1, stats.Kinds[InventoryGenericRuns].Counts[InventoryPaused])
 	require.EqualValues(t, 1, stats.Kinds[InventoryGenericRuns].Counts[InventoryReady])
 	require.EqualValues(t, 1, stats.Kinds[InventoryChannels].Counts[InventoryBlocked])
 	require.EqualValues(t, 1, stats.Kinds[InventoryResources].Counts[InventoryBlocked])

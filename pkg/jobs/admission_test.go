@@ -33,7 +33,7 @@ func TestAdmissionObservationWaitsForVerifiedReceiptAndCountsClaimRetryOnce(t *t
 		return nil
 	}}
 	w := worker(t, fault, Config{OnAdmission: func(o AdmissionObservation) { admissions <- o }, OnReadyAdmission: func(_ time.Duration, known bool) { readyAdmissions <- known }}, Registry{
-		Handlers: map[Version]Handler{{"compute", "1"}: func(View) (Decision, error) {
+		Handlers: map[Version]Handler{{Name: "compute", Version: "1"}: func(View) (Decision, error) {
 			return Decision{Kind: db.JobComplete, Status: db.JobSucceeded}, nil
 		}},
 	})
@@ -82,7 +82,7 @@ func TestAdmissionObservationRejectsMismatchedClaimReceipt(t *testing.T) {
 	}}
 	var admissions []AdmissionObservation
 	w := worker(t, fault, Config{OnAdmission: func(o AdmissionObservation) { admissions = append(admissions, o) }}, Registry{
-		Handlers: map[Version]Handler{{"compute", "1"}: func(View) (Decision, error) {
+		Handlers: map[Version]Handler{{Name: "compute", Version: "1"}: func(View) (Decision, error) {
 			t.Fatal("an unverified claim must not invoke the handler")
 			return Decision{}, nil
 		}},

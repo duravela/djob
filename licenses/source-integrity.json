@@ -190,7 +190,7 @@
     {
       "path": "pkg/server/config.go",
       "action": "retained_with_attribution",
-      "sha256": "8728ca3012c8d38db99c8844f666e6a6411adbb707412fee722a640aa456e286"
+      "sha256": "05d2bf58e7cb7ef37f64e8016b34dadd24d59471f01b3c515788aa71d5169438"
     },
     {
       "path": "pkg/server/grpc_gateway.go",
@@ -200,7 +200,7 @@
     {
       "path": "pkg/server/grpc_server.go",
       "action": "retained_with_attribution",
-      "sha256": "a8c07804a2ce4db48fc9723b3c6035a7c1cd924500a39165cac7ea6b8c37fb0e"
+      "sha256": "c512017a897c0760b5d81f64d57e3bb99a374f6e2baf4340c96a36d002c0f21c"
     },
     {
       "path": "pkg/server/listen_and_update_addrs.go",
@@ -219,7 +219,7 @@
     {
       "path": "pkg/server/server.go",
       "action": "retained_with_attribution",
-      "sha256": "c62e0de21cef1d1bbd634f64a7f1336370f448cde88b43a57a5b7fa74a9b6b67"
+      "sha256": "1fe47b18fd70af8652f897bb2f2284c20c2b8f6adbf09f145edb484957678ecb"
     },
     {
       "path": "pkg/server/server_http.go",
@@ -282,7 +282,7 @@
     {
       "path": "pkg/tcp/mux_test.go",
       "action": "retained_with_attribution",
-      "sha256": "56dc054087e932816d11e57ea01c6266d4fb5815ed162bb76e341f970d2534d6"
+      "sha256": "dba11a3962d0fb8f59fb81d73915f42545f561bc58ed7b92fbc221ab39d4e2bc"
     },
     {
       "path": "pkg/tcp/pool/channel.go",

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	djob "github.com/duravela/djob/sdk/go"
 	"go.etcd.io/bbolt"
 )
 
@@ -86,6 +87,9 @@ type jobWrite struct {
 	value  any
 	raw    []byte
 	remove bool
+	// An existing prerequisite's list of dependents changed. The initiating
+	// parent owns this bookkeeping. No execution state changed on this run.
+	dependentsOnly bool
 }
 type jobChanges []jobWrite
 
@@ -121,6 +125,10 @@ func (s jobChanges) apply(tx *bbolt.Tx) error {
 
 func saveJobRun(s *jobChanges, before, after *JobRun) {
 	key := jobKey(after.TenantID, after.ID)
+	if after.Status.Terminal() && pausePending(after) {
+		after.Control = cloneControl(after.Control)
+		after.Control.PauseRequested = false
+	}
 	if before != nil && knownTerminalJob(before) {
 		s.del(jobRetentionIndexBucket, retentionIndexKey(before))
 	}
@@ -194,22 +202,32 @@ func validateResourceIDs(ids []string) error {
 
 func checkJobGrants(tx *bbolt.Tx, tenant string, ids []string) error {
 	for _, id := range ids {
-		if _, err := readRecord[JobResource](tx, jobResourcesBucket, id); err != nil {
+		if _, err := grantedJobResource(tx, tenant, id); err != nil {
 			return err
-		}
-		key := jobKey(tenant, id)
-		if tx.Bucket(jobGrantsBucket).Get([]byte(key)) == nil {
-			return reject("resource_denied", "tenant has no grant for a required resource")
-		}
-		g, err := readRecord[ResourceGrant](tx, jobGrantsBucket, key)
-		if err != nil {
-			return err
-		}
-		if !g.Allowed {
-			return reject("resource_denied", "tenant's resource grant was revoked")
 		}
 	}
 	return nil
+}
+
+// Discovery and replicated admission use the same grant check. The result
+// describes only this transaction and confers no right to a later claim.
+func grantedJobResource(tx *bbolt.Tx, tenant, id string) (*JobResource, error) {
+	resource, err := readRecord[JobResource](tx, jobResourcesBucket, id)
+	if err != nil {
+		return nil, err
+	}
+	key := jobKey(tenant, id)
+	if tx.Bucket(jobGrantsBucket).Get([]byte(key)) == nil {
+		return nil, reject("resource_denied", "tenant has no grant for a required resource")
+	}
+	g, err := readRecord[ResourceGrant](tx, jobGrantsBucket, key)
+	if err != nil {
+		return nil, err
+	}
+	if !g.Allowed {
+		return nil, reject("resource_denied", "tenant's resource grant was revoked")
+	}
+	return resource, nil
 }
 
 // A gateway's legacy owner record remains the physical authority. While a
@@ -231,12 +249,20 @@ func noJobChannelReservation(tx *bbolt.Tx, channel *CommunicationChannel) error 
 	return nil
 }
 
-func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult) error {
+func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, version uint32) error {
 	c := command.Job.normalized()
 	s := jobChanges{}
 	r := &JobResult{}
 	var err error
 	switch {
+	case c.Lifecycle != nil:
+		err = changeLifecycle(tx, &s, command, *c.Lifecycle, r)
+	case c.ExpireLifecycle != nil:
+		err = expireLifecycle(tx, &s, command, *c.ExpireLifecycle, r)
+	case c.Control != nil:
+		err = controlJob(tx, &s, command, *c.Control, r)
+	case c.Park != nil:
+		err = parkJob(tx, &s, command.At, *c.Park, r)
 	case c.RetireConfiguration != nil:
 		err = retireJobConfiguration(tx, &s, command.At, *c.RetireConfiguration, r)
 	case c.RetireTrigger != nil:
@@ -250,7 +276,7 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult) erro
 	case c.PutRetention != nil:
 		err = putJobRetention(tx, &s, *c.PutRetention, r)
 	case c.Purge != nil:
-		err = purgeJob(tx, &s, command, *c.Purge, r)
+		err = purgeJob(tx, &s, command, *c.Purge, r, version)
 	case c.PutLimits != nil:
 		err = putJobLimits(tx, &s, *c.PutLimits, r)
 	case c.Activate != nil:
@@ -446,21 +472,21 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult) erro
 	case c.Launch != nil:
 		err = launchJob(tx, &s, command.At, *c.Launch, r)
 	case c.Claim != nil:
-		err = claimJob(tx, &s, command.At, *c.Claim, r)
+		err = claimJob(tx, &s, command, *c.Claim, r)
 	case c.Renew != nil:
 		err = renewJob(tx, &s, command.At, *c.Renew, r)
 	case c.Yield != nil:
-		err = yieldJob(tx, &s, command.At, *c.Yield, r)
+		err = yieldJob(tx, &s, command, *c.Yield, r)
 	case c.Advance != nil:
-		err = advanceJob(tx, &s, command.At, *c.Advance, r)
+		err = advanceJob(tx, &s, command, *c.Advance, r)
 	case c.CompleteAction != nil:
 		err = completeJobAction(tx, &s, command.At, *c.CompleteAction, r)
 	case c.Signal != nil:
 		err = signalJob(tx, &s, command.At, *c.Signal, r)
 	case c.Cancel != nil:
-		err = cancelJob(tx, &s, command.At, *c.Cancel, r)
+		err = cancelJob(tx, &s, command, *c.Cancel, r)
 	case c.Expire != nil:
-		err = expireJob(tx, &s, command.At, *c.Expire, r)
+		err = expireJob(tx, &s, command, *c.Expire, r)
 	case c.Wake != nil:
 		err = wakeJob(tx, &s, command.At, *c.Wake, r)
 	case c.ResolveResource != nil:
@@ -469,6 +495,15 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult) erro
 		err = resolveJob(tx, &s, command, *c.Resolve, r)
 	}
 	if err != nil {
+		return err
+	}
+	if err := guardLifecycle(command, r, len(s) == 0); err != nil {
+		return err
+	}
+	if err := settleJobDependencies(tx, &s); err != nil {
+		return err
+	}
+	if err := accountLifecycles(tx, &s, command, r); err != nil {
 		return err
 	}
 	if err := accountJobChanges(tx, &s); err != nil {
@@ -488,6 +523,10 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult) erro
 }
 
 func launchJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c LaunchJob, r *JobResult) error {
+	return launchWithControl(tx, s, at, c, nil, r)
+}
+
+func launchWithControl(tx *bbolt.Tx, s *jobChanges, at time.Time, c LaunchJob, control *djob.JobControlState, r *JobResult) error {
 	if _, err := requireJobTenant(tx, c.TenantID); err != nil {
 		return err
 	}
@@ -506,6 +545,11 @@ func launchJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c LaunchJob, r *JobRes
 		return err
 	}
 	run := template.newRun(c.TenantID, c.RunID, at)
+	run.Control = control
+	if pausePending(run) {
+		run.Status = JobPaused
+		run.ReadySince = time.Time{}
+	}
 	saveJobRun(s, nil, run)
 	r.Run = run
 	return nil

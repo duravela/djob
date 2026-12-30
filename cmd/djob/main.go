@@ -81,7 +81,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	demo := flags.Bool("demo", false, "Execute only demo protocol / echo executor jobs without gateway I/O")
 	modbusTCP := flags.Bool("modbus-tcp", false, "Enable Modbus TCP gateway I/O (protocol modbus-tcp / executor modbus)")
 	modbusRTUTCP := flags.Bool("modbus-rtu-tcp", false, "Enable raw Modbus RTU frames through transparent TCP/serial gateways (protocol modbus-rtu-tcp / executor modbus)")
-	genericJobs := flags.Bool("jobs", false, "Execute registered protocol-agnostic sha256, invoke, and request-reply jobs")
+	genericJobs := flags.Bool("jobs", false, "Execute registered jobs including sha256, invoke, request-reply, conversation, and operation")
 	consoleSessions := flags.Bool("console-sessions", false, "Enable shared console session APIs after upgrading all controllers")
 	remoteWorkers := flags.Bool("remote-workers", false, "Accept tenant-scoped external workers (requires API credentials and TLS)")
 	var workerKubernetes []string
@@ -98,6 +98,17 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	jobOperationTimeout := flags.Duration("jobs-operation-timeout", 10*time.Second, "Maximum duration of a generic job action (1ms..1h)")
 	jobConcurrency := flags.Int("jobs-concurrency", 16, "Maximum generic job attempts executing on this process")
 	jobsPerTenant := flags.Int("jobs-per-tenant", 1, "Maximum generic job attempts per tenant on this process")
+	receiptRetention := flags.Duration("jobs-receipt-retention", 0, "Compact governed run receipts across all tenants after this duration from primary cleanup (0 keeps full receipts)")
+	jobIngress := server.DefaultJobIngressConfig()
+	for scope, limit := range map[string]*server.JobIngressLimit{
+		"global": &jobIngress.Global, "tenant": &jobIngress.Tenant, "subject": &jobIngress.Subject,
+	} {
+		prefix := "jobs-ingress-" + scope
+		flags.IntVar(&limit.RequestsPerSecond, prefix+"-requests", limit.RequestsPerSecond, "Jobs API requests per second on this member")
+		flags.IntVar(&limit.BytesPerSecond, prefix+"-bytes", limit.BytesPerSecond, "Jobs API input bytes per second on this member (128 KiB to 1 GiB)")
+		flags.IntVar(&limit.Concurrent, prefix+"-concurrent", limit.Concurrent, "Simultaneous Jobs API calls on this member")
+	}
+	flags.IntVar(&jobIngress.MaxKeys, "jobs-ingress-keys", jobIngress.MaxKeys, "Jobs API identities tracked per scope and traffic class on this member")
 	recoveryTimeout := flags.Duration("gateway-recovery-timeout", 3*time.Second, "Protocol recovery budget, including the gateway turnaround period")
 	startupTimeout := flags.Duration("startup-timeout", 15*time.Second, "Startup and leader discovery timeout")
 	readinessTimeout := flags.Duration("readiness-timeout", server.DefaultReadinessTimeout, "Quorum readiness timeout (positive, at most 5s)")
@@ -145,6 +156,12 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	}
 	if *jobConcurrency < 1 || *jobConcurrency > 1024 || *jobsPerTenant < 1 || *jobsPerTenant > *jobConcurrency {
 		return fmt.Errorf("generic job concurrency must be in 1..1024 and per-tenant concurrency must fit within it")
+	}
+	if *receiptRetention < 0 {
+		return fmt.Errorf("--jobs-receipt-retention must be nonnegative")
+	}
+	if err := server.ValidateJobIngressConfig(jobIngress); err != nil {
+		return err
 	}
 	if (*tlsCert == "") != (*tlsKey == "") {
 		return fmt.Errorf("--api-tls-cert and --api-tls-key must be supplied together")
@@ -198,6 +215,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	}
 	defer func() { _ = logger.Sync() }()
 	cfg := server.Config{BaseConfig: server.MakeBaseConfig(), StartupTimeout: *startupTimeout, ShutdownTimeout: *shutdownTimeout, ReadinessTimeout: *readinessTimeout}
+	cfg.JobIngress = jobIngress
 	cfg.ClockMonitor = clockConfig
 	cfg.StorageSampleInterval = *storageSampleInterval
 	cfg.QueueMonitor = queueConfig
@@ -284,6 +302,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	cfg.Deadlines.OnError = func(err error) { logger.Error("run expiry failed", zap.Error(err)) }
 	cfg.Retries.OnError = func(err error) { logger.Error("retry promotion failed", zap.Error(err)) }
 	cfg.Ownership.OnError = func(err error) { logger.Error("ownership expiry failed", zap.Error(err)) }
+	cfg.JobRetention.ReceiptKeepFor = *receiptRetention
 	cfg.JobRetention.OnError = func(err error) { logger.Error("job retention failed", zap.Error(err)) }
 	cfg.JobTriggers.OnError = func(err error) { logger.Error("generic trigger materialization failed", zap.Error(err)) }
 	cfg.JobMaintenance.OnError = func(err error) { logger.Error("generic job maintenance failed", zap.Error(err)) }

@@ -218,6 +218,10 @@ type ResolveRun struct {
 // chosen before proposal and retained unchanged for retries. The state machine
 // never reads clocks, generates tokens, or performs I/O with a gateway.
 type StateCommand struct {
+	// JobObservedAt is trusted proposer metadata, replicated for deterministic
+	// lifetime checks. A retry of the same request can arrive at a later time.
+	// Keep it out of the caller's command fingerprint.
+	JobObservedAt    time.Time `json:"-"`
 	RequestID        string
 	At               time.Time
 	Configure        *ConfigureChannel
@@ -507,6 +511,29 @@ func (r StateResult) Clone() StateResult {
 }
 
 func (c StateCommand) CommandVersion() uint32 {
+	return c.versionForEnvelope(CurrentCommandVersion)
+}
+
+// The same stamped fields have distinct semantics in v28, v29 and v30.
+// Replay uses the replicated envelope. New proposals use the current rules.
+// A field that was unavailable to an older writer still raises the minimum.
+func (c StateCommand) versionForEnvelope(envelope uint32) uint32 {
+	if j := c.Job; j != nil {
+		recovery := j.CompleteAction != nil && j.CompleteAction.SessionLost ||
+			j.ExpireLifecycle != nil && j.ExpireLifecycle.CheckClaimBudget
+		if recovery || !c.JobObservedAt.IsZero() || j.Lifecycle != nil || j.ExpireLifecycle != nil {
+			if envelope >= JobCoordinationCommandVersion {
+				return JobCoordinationCommandVersion
+			}
+			if recovery || envelope >= JobRecoveryCommandVersion {
+				return JobRecoveryCommandVersion
+			}
+			return JobLifecycleCommandVersion
+		}
+	}
+	if j := c.Job; j != nil && (j.Control != nil || j.Park != nil || j.Advance != nil && j.Advance.ReleaseOnWait) {
+		return InteractiveJobCommandVersion
+	}
 	if c.Job != nil && c.Job.PutDefinition != nil && len(c.Job.PutDefinition.Definition.WorkerReleaseWeights) > 0 {
 		return WorkerRoutingCommandVersion
 	}

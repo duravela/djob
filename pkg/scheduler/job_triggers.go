@@ -169,7 +169,7 @@ func (m *JobTriggerMaterializer) Tick(ctx context.Context, at time.Time) (Materi
 			var rejection *db.CommandRejection
 			if errors.As(err, &rejection) {
 				switch rejection.Code {
-				case "backpressure", "resource_denied", "quota_exceeded":
+				case "backpressure", "resource_denied", "quota_exceeded", "lifecycle_limit":
 					stats.Deferred++
 					continue
 				case "schedule_conflict", "schedule_inactive", "not_due", "not_found":

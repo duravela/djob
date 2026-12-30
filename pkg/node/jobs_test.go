@@ -17,6 +17,7 @@ import (
 	"github.com/duravela/djob/pkg/db"
 	"github.com/duravela/djob/pkg/jobs"
 	"github.com/duravela/djob/pkg/scheduler"
+	djob "github.com/duravela/djob/sdk/go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -133,6 +134,11 @@ func (*genericTestDriver) Quiesce(context.Context) error { return nil }
 func (*genericTestDriver) Close(context.Context) error   { return nil }
 
 func TestRaftGenericConversationExcludesTenantsAcrossLeaderLossAndExpiresSafely(t *testing.T) {
+	t.Run("waiting", func(t *testing.T) { exerciseConversationLeaderLoss(t, false) })
+	t.Run("paused", func(t *testing.T) { exerciseConversationLeaderLoss(t, true) })
+}
+
+func exerciseConversationLeaderLoss(t *testing.T, paused bool) {
 	nodes := startChannelCluster(t)
 	proposeChannel(t, nodes[0], db.StateCommand{RequestID: "channel", At: time.Now().UTC(), Configure: &db.ConfigureChannel{ID: "bus", GatewayID: "bus", Protocol: "fake", Endpoint: "gateway"}})
 	genericProposal(t, nodes[0], "resource", db.JobCommand{PutResource: &db.PutJobResource{Spec: db.ResourceSpec{ID: "bus", ChannelID: "bus", Duplex: "half", Capacity: 1}}})
@@ -146,6 +152,15 @@ func TestRaftGenericConversationExcludesTenantsAcrossLeaderLossAndExpiresSafely(
 			{Launch: &db.LaunchJob{TenantID: tenant, DefinitionID: "collect", DefinitionRevision: 1, RunID: "r"}},
 		} {
 			genericProposal(t, nodes[0], fmt.Sprintf("%s/%d", tenant, i), c)
+			if paused && tenant == "alpha" && c.PutTenant != nil {
+				p := djob.DefaultJobLifecyclePolicy()
+				p.Class, p.GrantDefinitionID = "renewable", "collect"
+				p.MaxPauseTime = 5 * time.Minute
+				genericProposal(t, nodes[0], "pause-policy", db.JobCommand{Lifecycle: &db.LifecycleJob{
+					TenantID: tenant, Actor: "operator",
+					Change: djob.JobLifecycleChange{Policy: &p, Reason: "limit suspended bus sessions"},
+				}})
+			}
 		}
 	}
 	require.Eventually(t, func() bool {
@@ -210,6 +225,28 @@ func TestRaftGenericConversationExcludesTenantsAcrossLeaderLossAndExpiresSafely(
 		}
 		return true
 	}, 3*time.Second, time.Millisecond)
+	var grant *djob.JobLifecycle
+	if paused {
+		requested := genericProposal(t, workerNode, "pause", db.JobCommand{Control: &db.ControlJob{
+			TenantID: "alpha", RunID: "r", Actor: "operator", Change: djob.JobControlChange{Pause: true},
+		}})
+		require.NotEmpty(t, requested.Job.Run.AttemptID)
+		grant = requested.Job.Run.Lifecycle
+		require.NotNil(t, grant)
+		require.Equal(t, "renewable", grant.Policy.Class)
+		require.False(t, grant.HeldAt.IsZero())
+		require.False(t, grant.PausedAt.IsZero())
+		require.Equal(t, grant.PausedAt.Add(5*time.Minute), grant.Deadline)
+		require.Eventually(t, func() bool {
+			for _, n := range nodes {
+				v, err := n.store.GetJobView("alpha", "r")
+				if err != nil || v.Run.Status != db.JobPaused || v.Run.AttemptID != requested.Job.Run.AttemptID {
+					return false
+				}
+			}
+			return true
+		}, 3*time.Second, time.Millisecond)
+	}
 	nodes[leader].close()
 	var replacement *durableNode
 	require.Eventually(t, func() bool {
@@ -230,6 +267,42 @@ func TestRaftGenericConversationExcludesTenantsAcrossLeaderLossAndExpiresSafely(
 	_, err = replacement.store.ProposeStateCommand(context.Background(), db.StateCommand{RequestID: "legacy-contender", At: time.Now().UTC(), Acquire: &db.AcquireChannel{ChannelID: "bus", ExpectedEpoch: channel.Epoch, OwnerID: "legacy", LeaseUntil: time.Now().Add(time.Minute)}})
 	require.ErrorContains(t, err, "channel_busy")
 	genericProposal(t, replacement, "continue", db.JobCommand{Signal: &db.SignalJob{TenantID: "alpha", RunID: "r", EventID: "next", Key: "continue", Data: []byte("read-next")}})
+	if paused {
+		v, err := replacement.store.GetJobView("alpha", "r")
+		require.NoError(t, err)
+		require.Equal(t, db.JobPaused, v.Run.Status)
+		require.NotNil(t, v.Event)
+		require.Equal(t, "next", v.Event.ID)
+		require.True(t, v.Event.ConsumedAt.IsZero())
+		require.EqualValues(t, 1, calls.Load())
+		// Leadership changes, lease renewals and queued events must not
+		// reset the original grant or either resource/idle clock.
+		current := v.Run.Lifecycle
+		require.NotNil(t, current)
+		require.Equal(t, grant.Policy, current.Policy)
+		require.Equal(t, grant.Revision, current.Revision)
+		require.Equal(t, grant.StartedAt, current.StartedAt)
+		require.Equal(t, grant.ExpiresAt, current.ExpiresAt)
+		require.Equal(t, grant.LastProgress, current.LastProgress)
+		require.Equal(t, grant.HeldAt, current.HeldAt)
+		require.Equal(t, grant.PausedAt, current.PausedAt)
+		require.Equal(t, grant.Deadline, current.Deadline)
+		require.Greater(t, current.HistoryBytes, grant.HistoryBytes)
+		due, err := replacement.store.ListDueJobLifecycles(grant.Deadline, nil, 2)
+		require.NoError(t, err)
+		require.Len(t, due.Runs, 1)
+		require.Equal(t, "alpha", due.Runs[0].TenantID)
+		resumed := genericProposal(t, replacement, "resume", db.JobCommand{Control: &db.ControlJob{
+			TenantID: "alpha", RunID: "r", Actor: "operator", Change: djob.JobControlChange{ExpectedRevision: 1, Resume: true},
+		}})
+		active := resumed.Job.Run.Lifecycle
+		require.NotNil(t, active)
+		require.True(t, active.PausedAt.IsZero())
+		require.Equal(t, grant.HeldAt.Add(grant.Policy.MaxResourceHoldTime), active.Deadline)
+		due, err = replacement.store.ListDueJobLifecycles(grant.Deadline, nil, 2)
+		require.NoError(t, err)
+		require.Empty(t, due.Runs)
+	}
 	select {
 	case err := <-done:
 		require.NoError(t, err)
@@ -244,12 +317,38 @@ func TestRaftGenericConversationExcludesTenantsAcrossLeaderLossAndExpiresSafely(
 	genericProposal(t, replacement, "new-owner", db.JobCommand{Claim: &db.ClaimJob{JobOwner: owner, LeaseUntil: until}})
 	authorized := db.StateCommand{RequestID: "authorized", At: time.Now().UTC(), Job: &db.JobCommand{Advance: &db.AdvanceJob{JobOwner: owner, Kind: db.JobDoAction, Operation: "write"}}}
 	first := proposeChannel(t, replacement, authorized)
-	legacySweep, err := scheduler.NewOwnershipSweeper(scheduler.OwnershipSweeperConfig{}, replacement.store, replacement.raft.IsLeader)
+	// Another election can occur while the worker is finishing. A
+	// follower legitimately skips Tick. Select a current leader that has
+	// applied the authorization before exercising each maintenance path.
+	sweepLeader := func(channelState db.ChannelState) *durableNode {
+		var current *durableNode
+		require.Eventually(t, func() bool {
+			for i, n := range nodes {
+				if i == leader || !n.raft.IsLeader() {
+					continue
+				}
+				v, err := n.store.GetJobView("beta", "r")
+				if err != nil || v.Run.AttemptID != owner.AttemptID || v.Run.PendingAction == nil || v.Run.PendingAction.Status != db.EffectAuthorized {
+					continue
+				}
+				ch, err := n.store.GetChannel("bus")
+				if err == nil && ch.State == channelState && ch.OwnerID == owner.OwnerID && n.raft.IsLeader() {
+					current = n
+					return true
+				}
+			}
+			return false
+		}, 3*time.Second, time.Millisecond)
+		return current
+	}
+	current := sweepLeader(db.ChannelOwned)
+	legacySweep, err := scheduler.NewOwnershipSweeper(scheduler.OwnershipSweeperConfig{}, current.store, current.raft.IsLeader)
 	require.NoError(t, err)
 	count, err := legacySweep.Tick(context.Background(), until)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
-	sweep, err := scheduler.NewJobMaintenance(scheduler.JobMaintenanceConfig{}, replacement.store, replacement.raft.IsLeader)
+	current = sweepLeader(db.ChannelBlocked)
+	sweep, err := scheduler.NewJobMaintenance(scheduler.JobMaintenanceConfig{}, current.store, current.raft.IsLeader)
 	require.NoError(t, err)
 	count, err = sweep.Tick(context.Background(), until)
 	require.NoError(t, err)

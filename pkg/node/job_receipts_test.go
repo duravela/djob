@@ -37,15 +37,37 @@ func requireRaftReceiptRejection(t *testing.T, n *durableNode, c db.StateCommand
 	return r
 }
 
-func finishRaftReceiptCompaction(t *testing.T, n *durableNode, original db.StateCommand, initial *db.JobReceiptCompaction) {
+func finishRaftReceiptCompaction(t *testing.T, n *durableNode, original db.StateCommand, initial *db.JobReceiptCompaction, peers ...*durableNode) {
 	t.Helper()
-	controller, err := scheduler.NewJobRetention(scheduler.JobRetentionConfig{BatchSize: 1, DeleteBatchSize: 2}, n.store, n.raft.IsLeader)
-	require.NoError(t, err)
+	nodes := append(peers, n)
+	controllers := make(map[*durableNode]*scheduler.JobRetention)
+	for _, member := range nodes {
+		controller, err := scheduler.NewJobRetention(scheduler.JobRetentionConfig{BatchSize: 1, DeleteBatchSize: 2}, member.store, member.raft.IsLeader)
+		require.NoError(t, err)
+		controllers[member] = controller
+	}
+	compacted := initial.ReceiptsCompacted
 	for i := range 24 {
-		_, err := controller.Tick(context.Background(), time.Now().UTC())
+		// A second election can move leadership between batches. A follower's
+		// Tick is a no-op. Wait for a leader that has applied our last batch.
+		require.Eventually(t, func() bool {
+			for _, member := range nodes {
+				if member.raft.IsLeader() {
+					p, err := member.store.GetJobReceiptCompaction("tenant", initial.RunID)
+					if err == nil && p.ReceiptsCompacted >= compacted && member.raft.IsLeader() {
+						n = member
+						return true
+					}
+				}
+			}
+			return false
+		}, 3*time.Second, time.Millisecond)
+		_, err := controllers[n].Tick(context.Background(), time.Now().UTC())
 		require.NoError(t, err)
 		progress, err := n.store.GetJobReceiptCompaction("tenant", initial.RunID)
 		require.NoError(t, err)
+		require.GreaterOrEqual(t, progress.ReceiptsCompacted, compacted)
+		compacted = progress.ReceiptsCompacted
 		if progress.Complete {
 			require.Equal(t, uint64(12), progress.ReceiptsCompacted)
 			require.Equal(t, initial.Actor, progress.Actor)
@@ -100,17 +122,13 @@ func TestRaftJobReceiptCompactionResumesAfterLeaderLoss(t *testing.T) {
 	}
 	require.NotEqual(t, -1, leader)
 	nodes[leader].close()
-	next := -1
-	require.Eventually(t, func() bool {
-		for i, n := range nodes {
-			if i != leader && n.raft.IsLeader() {
-				next = i
-				return true
-			}
+	var survivors []*durableNode
+	for i, n := range nodes {
+		if i != leader {
+			survivors = append(survivors, n)
 		}
-		return false
-	}, 3*time.Second, 5*time.Millisecond)
-	finishRaftReceiptCompaction(t, nodes[next], original, progress)
+	}
+	finishRaftReceiptCompaction(t, survivors[0], original, progress, survivors[1:]...)
 }
 
 func TestRaftJobReceiptCompactionSnapshotRebuildPreservesConflictGuard(t *testing.T) {

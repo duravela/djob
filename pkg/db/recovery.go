@@ -51,7 +51,7 @@ func (q *DB) ValidateRecoveryRelease() error {
 				case 0:
 					pending = state.State == string(RunReady) || state.State == string(RunRunning) || state.State == string(RunRetryWait)
 				case 1:
-					pending = header.Status == string(JobReady) || header.Status == string(JobRunning) || header.Status == string(JobWaiting)
+					pending = header.Status == string(JobReady) || header.Status == string(JobRunning) || header.Status == string(JobWaiting) || header.Status == string(JobPaused)
 				case 2:
 					pending = state.State == string(ChannelOwned) || state.State == string(ChannelDraining)
 				case 3:

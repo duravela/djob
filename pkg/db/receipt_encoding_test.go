@@ -13,6 +13,8 @@ import (
 func TestMaintenanceReceiptEncodingPreservesExistingReaders(t *testing.T) {
 	at := time.Date(2026, 11, 9, 0, 0, 0, 123, time.UTC)
 	for _, job := range []*JobResult{
+		{Run: &JobRun{TenantID: "alpha", ID: "run", Status: JobRunning, Step: 5}, Event: &JobEvent{TenantID: "alpha", RunID: "run", ID: "delivered"}},
+		{Activation: &JobActivation{TenantID: "alpha", RunID: "run", TriggerID: "t", TriggerRevision: 3, Source: "s", EventID: "x"}},
 		{Deletion: &JobDeletion{TenantID: "alpha", RunID: "done", Step: 7, Status: JobSucceeded, DefinitionID: "work", DefinitionRevision: 3, TriggerID: "calendar", TriggerRevision: 1, Resources: []string{"bus"}, CreatedAt: at, FinishedAt: at, DeletedAt: at, LastCleanupAt: at, Actor: "operator", Reason: "history retention", PolicyRevision: 2, RecordsDeleted: 5, CleanupComplete: true}},
 		{ReceiptCompaction: &JobReceiptCompaction{TenantID: "alpha", RunID: "done", Step: 7, Actor: "operator", Reason: "history retention", StartedAt: at, LastCleanupAt: at, ReceiptsCompacted: 9, PayloadBytesRemoved: 1 << 20, Complete: true}},
 		{ConfigurationReceiptCompaction: &JobConfigurationReceiptCompaction{TenantID: "alpha", ID: "sweep", Step: 7, Horizon: 100, Actor: "operator", Reason: "history retention", StartedAt: at, LastCleanupAt: at, ReceiptsCompacted: 9, PayloadBytesRemoved: 1 << 20, Complete: true}},

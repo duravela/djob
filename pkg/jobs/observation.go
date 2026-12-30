@@ -56,7 +56,7 @@ func executionResult(result Result, err error, claimConfirmed bool) string {
 	}
 	if result.Yielded && result.Run != nil {
 		switch result.Run.Status {
-		case db.JobWaiting:
+		case db.JobWaiting, db.JobPaused:
 			return "waiting"
 		case db.JobReady:
 			return "yielded"

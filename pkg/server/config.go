@@ -38,6 +38,7 @@ type Config struct {
 	Retries          scheduler.RetryPromoterConfig
 	Ownership        scheduler.OwnershipSweeperConfig
 	JobMaintenance   scheduler.JobMaintenanceConfig
+	JobIngress       JobIngressConfig // Empty selects per-member Jobs API limits.
 	JobTriggers      scheduler.MaterializerConfig
 	JobRetention     scheduler.JobRetentionConfig
 	// JobRegistry explicitly selects the company handlers and protocol drivers

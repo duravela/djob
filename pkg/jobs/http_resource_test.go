@@ -24,7 +24,7 @@ func TestSuppliedHTTPDriverDoesNotClaimPhysicalRecoverySupport(t *testing.T) {
 	// Launch a fresh snapshot of the updated driver; the existing run retains
 	// its original binding, as required by immutable launch specifications.
 	launch(t, b, "t", "job", "http")
-	w := worker(t, b, Config{}, Registry{Handlers: map[Version]Handler{{"job", "1"}: oneAction}, Drivers: map[Version]DriverFactory{{"http", "1"}: HTTPFactory(remote.Client())}})
+	w := worker(t, b, Config{}, Registry{Handlers: map[Version]Handler{{Name: "job", Version: "1"}: oneAction}, Drivers: map[Version]DriverFactory{{Name: "http", Version: "1"}: HTTPFactory(remote.Client())}})
 	r, err := w.Execute(context.Background(), "t", "http")
 	require.NoError(t, err)
 	require.Equal(t, db.JobFailed, r.Run.Status)

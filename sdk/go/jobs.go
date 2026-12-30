@@ -48,10 +48,12 @@ type Action struct {
 
 // Effect reports the observed outcome; the engine must still commit that report.
 type Effect struct {
-	Status      EffectStatus
-	Data        []byte
-	Error       string
-	SessionLost bool // Stop the conversation while retaining the known action result.
+	Status EffectStatus
+	Data   []byte
+	Error  string
+	// SessionLost stops the run as unknown while preserving the action outcome.
+	// Quiesce and Close still have to establish whether reservations can be released.
+	SessionLost bool
 }
 
 // A driver belongs to one attempt and can keep a temporary live session across

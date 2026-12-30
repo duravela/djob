@@ -47,6 +47,11 @@ func (s *Store) ListDueJobTimers(at time.Time, after []byte, limit int) (db.JobR
 	defer s.mu.RUnlock()
 	return s.db.ListDueJobTimers(at, after, limit)
 }
+func (s *Store) ListDueJobLifecycles(at time.Time, after []byte, limit int) (db.JobRunPage, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.db.ListDueJobLifecycles(at, after, limit)
+}
 
 func (s *Store) GetJobRecord(query db.JobRecordQuery) (db.JobRecord, error) {
 	s.mu.RLock()
@@ -129,6 +134,11 @@ func (s *Store) ListPendingJobReceiptCompactions(after []byte, limit int) (db.Jo
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.db.ListPendingJobReceiptCompactions(after, limit)
+}
+func (s *Store) ListJobReceiptRetentionCandidates(cutoff time.Time, cursor db.JobReceiptRetentionCursor, limit int) (db.JobReceiptRetentionPage, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.db.ListJobReceiptRetentionCandidates(cutoff, cursor, limit)
 }
 func (s *Store) GetJobRetention(tenant string) (*db.JobRetentionPolicy, error) {
 	s.mu.RLock()

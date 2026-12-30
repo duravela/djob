@@ -136,6 +136,12 @@ func (s *jobsServer) workersHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, err)
 		return
 	}
+	done, err := s.admitJob(r.Context(), p, tenant, len(r.URL.RawQuery), false)
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	defer done()
 	limit := 8
 	if raw := q.Get("page_size"); raw != "" {
 		limit, err = strconv.Atoi(raw)

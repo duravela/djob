@@ -24,7 +24,7 @@ func newGRPCServer(
 ) (*grpcServer, error) {
 	s := &grpcServer{}
 
-	opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(maxAPIRequestBytes), grpc.MaxSendMsgSize(4 << 20)}
+	opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(maxAPIRequestBytes), grpc.MaxSendMsgSize(4 << 20), grpc.StatsHandler(jobRPCStats{})}
 	if transport != nil {
 		opts = append(opts, grpc.Creds(credentials.NewTLS(transport.Clone())))
 	}

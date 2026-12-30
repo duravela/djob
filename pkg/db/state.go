@@ -37,8 +37,13 @@ const (
 	WorkerRoutingCommandVersion              uint32 = 24
 	OIDCSessionCommandVersion                uint32 = 25
 	OIDCContinuityCommandVersion             uint32 = 26
-	CurrentCommandVersion                           = OIDCContinuityCommandVersion
-	CurrentDatabaseFormat                    byte   = 19 // OIDC renewal and durable logout cutoffs.
+	InteractiveJobCommandVersion             uint32 = 27
+	JobLifecycleCommandVersion               uint32 = 28
+	JobRecoveryCommandVersion                uint32 = 29
+	JobCoordinationCommandVersion            uint32 = 30
+	CurrentCommandVersion                           = JobCoordinationCommandVersion
+	jobCoordinationFormat                    byte   = 23 // Controller-timed resume and isolated lifecycle accounting.
+	CurrentDatabaseFormat                           = jobCoordinationFormat
 )
 
 var (
@@ -214,10 +219,13 @@ func (q *DB) applyBatches(batches []commandBatch) *ApplyCommandResult {
 				if cmd.Version < ChannelCommandVersion || cmd.State == nil {
 					return fmt.Errorf("channel commands require version %d and a payload", ChannelCommandVersion)
 				}
-				if cmd.Version < cmd.State.CommandVersion() {
-					return fmt.Errorf("state operation requires version %d", cmd.State.CommandVersion())
+				// An old stamped proposal has the same logical fields as a new
+				// one. Only the replicated envelope selects its original rules.
+				version := cmd.State.versionForEnvelope(cmd.Version)
+				if cmd.Version < version {
+					return fmt.Errorf("state operation requires version %d", version)
 				}
-				stateResult, err := applyStateCommand(tx, *cmd.State)
+				stateResult, err := applyStateCommand(tx, *cmd.State, version)
 				if err != nil {
 					return err
 				}

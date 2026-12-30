@@ -7,7 +7,7 @@ const code = value => `<code>${e(value || 'None')}</code>`;
 const button = (action, label, attributes = '') => `<button type="button" data-action="${action}" ${attributes}>${e(label)}</button>`;
 const facts = values => '<dl class="facts">' + values.map(([label, value]) => `<div><dt>${e(label)}</dt><dd>${value}</dd></div>`).join('') + '</dl>';
 const json = value => JSON.stringify(value, null, 2);
-const badge = value => `<span class="status ${['succeeded', 'failed', 'unknown', 'running', 'waiting', 'completed', 'cancelled'].includes(value) ? value : ''}">${e(value || 'Not recorded')}</span>`;
+const badge = value => `<span class="status ${['succeeded', 'failed', 'unknown', 'running', 'waiting', 'paused', 'completed', 'cancelled'].includes(value) ? value : ''}">${e(value || 'Not recorded')}</span>`;
 
 function parsedTime(value) {
   if (typeof value !== 'string') return null;
@@ -107,7 +107,8 @@ export function runOverview(run) {
   const explanation = {
     ready: 'Waiting for an eligible worker claim. Code versions, quotas and resource admission can affect execution.',
     running: 'A worker owns the recorded attempt. Inspect action records for external operation outcomes.',
-    waiting: 'The run is waiting for a matching signal or its recorded wake time. Resource reservations may remain held.',
+    waiting: 'The run is waiting for a matching signal, a prerequisite or its recorded wake time. Resource reservations may remain held.',
+    paused: 'The run is paused at a checkpoint. A live attempt may still hold resources. Resume rechecks pending events, dependencies and timers.',
     unknown: 'The external outcome is uncertain. Inspect action history and follow operator recovery procedures before releasing resources.',
     succeeded: 'The run recorded successful completion.', failed: 'The run recorded a failure.', cancelled: 'The run recorded cancellation.',
   }[run.status] || 'Inspect the recorded state and execution history.';

@@ -37,6 +37,7 @@ func newStateMetricsCollector(m *stateMonitor) *stateMetricsCollector {
 	} {
 		c.descs[name] = prometheus.NewDesc(name, help, []string{"kind"}, nil)
 	}
+	c.descs["djob_job_lifecycle_expired_total"] = prometheus.NewDesc("djob_job_lifecycle_expired_total", "Replicated job expiries by cause since format 22 as observed on this member. Do not sum replicas.", []string{"cause"}, nil)
 	c.descs["djob_release_inventory_observed"] = prometheus.NewDesc("djob_release_inventory_observed", "Published release catalog and nonterminal pinned runs in bounded cached samples; lower bounds when corresponding samples are incomplete", []string{"state"}, nil)
 	c.descs["djob_state_inventory"] = prometheus.NewDesc("djob_state_inventory", "Retained primary records by durable state at the sampled index; absent for incomplete kinds", []string{"kind", "state"}, nil)
 	c.descs["djob_state_inventory_observed"] = prometheus.NewDesc("djob_state_inventory_observed", "Verified primary records by durable state in the sampled prefix; a lower bound when incomplete", []string{"kind", "state"}, nil)
@@ -78,6 +79,9 @@ func (c *stateMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	if !s.haveSample {
 		return
+	}
+	for i, cause := range db.JobExpiryCauses() {
+		emit("djob_job_lifecycle_expired_total", prometheus.CounterValue, float64(s.stats.Expiries[i]), cause)
 	}
 	emit("djob_release_sample_complete", prometheus.GaugeValue, bit(s.stats.Releases.DeploymentsComplete))
 	r := s.stats.Releases

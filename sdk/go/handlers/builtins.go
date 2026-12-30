@@ -27,7 +27,7 @@ type RequestReplyInput struct {
 // Builtins supplies small versioned handlers, with no driver enabled implicitly.
 func Builtins() djob.Registry {
 	return djob.Registry{Handlers: map[djob.Version]djob.Handler{
-		{"invoke", "1"}: func(v djob.View) (djob.Decision, error) {
+		{Name: "invoke", Version: "1"}: func(v djob.View) (djob.Decision, error) {
 			if v.Run.Binding == nil {
 				return djob.Decision{}, fmt.Errorf("invoke requires a binding")
 			}
@@ -43,18 +43,20 @@ func Builtins() djob.Registry {
 			}
 			return djob.Decision{Kind: djob.JobComplete, State: v.Run.State, Status: status, Result: v.Run.PendingAction.Result, Error: v.Run.PendingAction.Error}, nil
 		},
-		{"sha256", "1"}: func(v djob.View) (djob.Decision, error) {
+		{Name: "sha256", Version: "1"}: func(v djob.View) (djob.Decision, error) {
 			sum := sha256.Sum256(v.Run.Definition.Input)
 			return djob.Decision{Kind: djob.JobComplete, Status: djob.JobSucceeded, Result: sum[:]}, nil
 		},
-		{"sha256-event", "1"}: func(v djob.View) (djob.Decision, error) {
+		{Name: "sha256-event", Version: "1"}: func(v djob.View) (djob.Decision, error) {
 			if v.Run.Activation == nil {
 				return djob.Decision{}, fmt.Errorf("sha256-event requires an event activation")
 			}
 			sum := sha256.Sum256(v.Run.Activation.Data)
 			return djob.Decision{Kind: djob.JobComplete, Status: djob.JobSucceeded, Result: sum[:]}, nil
 		},
-		{"request-reply", "1"}: requestReply,
+		{Name: "request-reply", Version: "1"}: requestReply,
+		{Name: "conversation", Version: "1"}:  conversation,
+		{Name: "operation", Version: "1"}:     operation,
 	}, Drivers: make(map[djob.Version]djob.DriverFactory)}
 }
 

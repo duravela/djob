@@ -84,6 +84,13 @@ type workerTenantBackend struct {
 	allows       func() bool
 }
 
+func (b workerTenantBackend) JobResourceChanges() <-chan struct{} {
+	if source, ok := b.workerBackend.(jobs.ResourceChangeSource); ok {
+		return source.JobResourceChanges()
+	}
+	return nil
+}
+
 func (b workerTenantBackend) ListDispatchJobs(after []byte, limit int, excluded []string) (db.JobRecordPage, error) {
 	if b.allows != nil && !b.allows() {
 		return db.JobRecordPage{}, nil
@@ -778,7 +785,19 @@ func (d *workerDriver) Execute(ctx context.Context, action djob.Action) djob.Eff
 		}
 		gateways = append(gateways, wire.Gateway{ResourceID: id, ResourceRevision: r.Revision, ResourceEpoch: r.Epoch, Duplex: r.Spec.Duplex, Capacity: r.Spec.Capacity, ChannelID: c.ID, GatewayID: c.GatewayID, Protocol: c.Protocol, Endpoint: c.Endpoint, Revision: c.Revision, Epoch: c.Epoch, OwnerID: c.OwnerID, LeaseUntil: c.LeaseUntil, LastTransition: c.LastTransition})
 	}
-	result, err := d.session.call(ctx, wire.Command{Kind: wire.Execute, Run: run, Action: &action, Gateways: gateways})
+	// The fresh action check above also reloaded controller-only metadata.
+	if l := run.Lifecycle; l != nil && (l.Stopped || l.Elapsed || !time.Now().Before(l.Deadline)) {
+		return unknown()
+	}
+	// Reading the run, resources and channels can consume the remaining
+	// submit budget. No worker command has been queued at this boundary.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return djob.Effect{Status: djob.EffectFailed, Error: "worker action expired before dispatch"}
+	}
+	publicRun := *run
+	publicRun.Lifecycle = nil
+	publicRun.Control, publicRun.Dependency, publicRun.Dependents, publicRun.ParentID = nil, nil, nil, ""
+	result, err := d.session.call(ctx, wire.Command{Kind: wire.Execute, Run: &publicRun, Action: &action, Gateways: gateways})
 	if err != nil || result.Effect == nil {
 		return unknown()
 	}

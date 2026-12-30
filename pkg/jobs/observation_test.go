@@ -44,7 +44,7 @@ func TestExecutionObserverSeparatesWaitingAdmissionAndResume(t *testing.T) {
 		OnAdmission: func(o AdmissionObservation) { admissions = append(admissions, o) },
 		OnAction:    func(o ActionObservation) { actions = append(actions, o) },
 	}, Registry{
-		Handlers: map[Version]Handler{{"conversation", "1"}: func(v View) (Decision, error) {
+		Handlers: map[Version]Handler{{Name: "conversation", Version: "1"}: func(v View) (Decision, error) {
 			if v.Event == nil {
 				return Decision{Kind: db.JobWait, WaitKey: "reply"}, nil
 			}
@@ -88,7 +88,7 @@ func TestExecutionObserverDoesNotCountQuotaRejectionAsCompletion(t *testing.T) {
 		OnExecution: func(o ExecutionObservation) { observations = append(observations, o) },
 		OnAdmission: func(o AdmissionObservation) { admissions = append(admissions, o) },
 	}, Registry{
-		Handlers: map[Version]Handler{{"compute", "1"}: func(View) (Decision, error) {
+		Handlers: map[Version]Handler{{Name: "compute", Version: "1"}: func(View) (Decision, error) {
 			t.Fatal("quota rejection must precede the handler")
 			return Decision{}, nil
 		}},
@@ -126,8 +126,8 @@ func TestExecutionObserverIncludesFallbackCleanupFailureAfterActionCommitRejecti
 		close: func(context.Context) error { closed.Store(true); return errors.New("private cleanup detail") },
 	}
 	w := worker(t, fault, Config{RecoveryTimeout: 30 * time.Millisecond, OnExecution: func(o ExecutionObservation) { observations <- o }}, Registry{
-		Handlers: map[Version]Handler{{"job", "1"}: oneAction},
-		Drivers:  map[Version]DriverFactory{{"test", "1"}: func(db.JobRun) (Driver, error) { return d, nil }},
+		Handlers: map[Version]Handler{{Name: "job", Version: "1"}: oneAction},
+		Drivers:  map[Version]DriverFactory{{Name: "test", Version: "1"}: func(db.JobRun) (Driver, error) { return d, nil }},
 	})
 	done := make(chan error, 1)
 	finished := make(chan struct{})
@@ -204,7 +204,7 @@ func TestExecutionObserverWaitsForMonitorAfterDurableCompletion(t *testing.T) {
 	backend := &monitorReadBackend{testBackend: b, started: make(chan struct{}), release: make(chan struct{})}
 	observations := make(chan ExecutionObservation, 8)
 	w := worker(t, backend, Config{PollInterval: time.Millisecond, OnExecution: func(o ExecutionObservation) { observations <- o }}, Registry{
-		Handlers: map[Version]Handler{{"compute", "1"}: func(View) (Decision, error) {
+		Handlers: map[Version]Handler{{Name: "compute", Version: "1"}: func(View) (Decision, error) {
 			backend.block.Store(true)
 			select {
 			case <-backend.started:
@@ -249,7 +249,7 @@ func TestExecutionObserverDoesNotReportGenericSuccessWithoutCompletionReceipt(t 
 	}}
 	var observations []ExecutionObservation
 	w := worker(t, fault, Config{OnExecution: func(o ExecutionObservation) { observations = append(observations, o) }}, Registry{
-		Handlers: map[Version]Handler{{"compute", "1"}: func(View) (Decision, error) {
+		Handlers: map[Version]Handler{{Name: "compute", Version: "1"}: func(View) (Decision, error) {
 			return Decision{Kind: db.JobComplete, Status: db.JobSucceeded}, nil
 		}},
 	})

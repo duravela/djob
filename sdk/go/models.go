@@ -49,6 +49,7 @@ type JobBinding struct {
 type JobStatus string
 
 const (
+	JobPaused    JobStatus = "paused"
 	JobReady     JobStatus = "ready"
 	JobRunning   JobStatus = "running"
 	JobWaiting   JobStatus = "waiting"
@@ -84,15 +85,22 @@ type JobAction struct {
 	Error        string
 	AuthorizedAt time.Time
 	FinishedAt   time.Time
+	// SessionLost prevents further work even when Status records a known effect.
+	SessionLost bool `json:",omitempty"`
 }
 
 // State is logical application state. Sockets and driver sessions are local to
 // an attempt; persisting State never proves a remote device session survived.
 type JobRun struct {
-	Activation        *JobActivation `json:",omitempty"`
-	TriggerID         string         `json:",omitempty"`
-	TriggerRevision   uint64         `json:",omitempty"`
-	ScheduledAt       *time.Time     `json:",omitempty"`
+	Lifecycle         *JobLifecycle    `json:",omitempty"`
+	Control           *JobControlState `json:",omitempty"`
+	Dependency        *JobDependency   `json:",omitempty"`
+	Dependents        []string         `json:",omitempty"`
+	ParentID          string           `json:",omitempty"`
+	Activation        *JobActivation   `json:",omitempty"`
+	TriggerID         string           `json:",omitempty"`
+	TriggerRevision   uint64           `json:",omitempty"`
+	ScheduledAt       *time.Time       `json:",omitempty"`
 	TenantID          string
 	ID                string
 	Definition        JobDefinition
@@ -153,6 +161,9 @@ type JobDecisionKind string
 const (
 	JobDoAction   JobDecisionKind = "action"
 	JobCheckpoint JobDecisionKind = "checkpoint"
-	JobWait       JobDecisionKind = "wait"
-	JobComplete   JobDecisionKind = "complete"
+	// JobWaitRelease closes the attempt after driver quiescence. The next
+	// claim must acquire the full resource set and create a fresh session.
+	JobWaitRelease JobDecisionKind = "wait-release"
+	JobWait        JobDecisionKind = "wait"
+	JobComplete    JobDecisionKind = "complete"
 )

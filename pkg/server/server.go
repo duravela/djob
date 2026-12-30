@@ -89,6 +89,10 @@ func NewServer(cfg Config, stopper *stop.Stopper) (serverctl.ServerStartupInterf
 	if err := ValidateAdmissionConfig(cfg.Admission); err != nil {
 		return nil, err
 	}
+	ingress, err := newJobIngress(cfg.JobIngress)
+	if err != nil {
+		return nil, err
+	}
 	if cfg.Config == nil {
 		cfg.Config = MakeBaseConfig().Config
 	}
@@ -230,7 +234,7 @@ func NewServer(cfg Config, stopper *stop.Stopper) (serverctl.ServerStartupInterf
 		lateBoundServer,
 	)
 	sScheduler.auth = auth
-	sJobs := &jobsServer{auth: auth}
+	sJobs := &jobsServer{auth: auth, ingress: ingress}
 	jp.RegisterJobsServer(grpcServer.Server, sJobs)
 
 	// Connect the various servers to RPC.

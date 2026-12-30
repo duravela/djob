@@ -60,9 +60,9 @@ type queueMonitor struct {
 
 func newQueueMonitor(cfg QueueMonitorConfig) *queueMonitor { return &queueMonitor{cfg: cfg} }
 
-func (m *queueMonitor) sample(ctx context.Context) {
+func (m *queueMonitor) sample(ctx context.Context) (busy bool) {
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	started := time.Now()
 	probeCtx, cancel := context.WithTimeout(ctx, QueueProbeTimeout)
@@ -73,7 +73,7 @@ func (m *queueMonitor) sample(ctx context.Context) {
 	err = errors.Join(err, probeCtx.Err())
 	cancel()
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	result := queueProbeOK
 	if errors.Is(err, db.ErrQueueStatsBusy) {
@@ -91,6 +91,7 @@ func (m *queueMonitor) sample(ctx context.Context) {
 	if err == nil {
 		m.state.stats, m.state.sampledAt, m.state.haveSample = stats, started, true
 	}
+	return result == queueProbeBusy
 }
 
 func (m *queueMonitor) observation() queueObservation {
@@ -113,8 +114,20 @@ func (m *queueMonitor) run(ctx context.Context) {
 	}()
 	ticker := time.NewTicker(m.cfg.SampleInterval)
 	defer ticker.Stop()
+	delayed := false
 	for {
-		m.sample(ctx)
+		// Inventory and queue probes can share a cadence and compete for
+		// the same lock on every tick. Shift a busy probe later without
+		// retrying, increasing its rate or waiting on the database lock.
+		busy := m.sample(ctx)
+		if busy != delayed {
+			interval := m.cfg.SampleInterval
+			if busy {
+				interval += QueueProbeTimeout / 4
+			}
+			ticker.Reset(interval)
+			delayed = busy
+		}
 		select {
 		case <-ctx.Done():
 			return

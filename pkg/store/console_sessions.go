@@ -14,7 +14,8 @@ import (
 // ProposeConsoleSession waits for durable application of the exact session
 // command. Waiters are transient; session retries never use job receipts.
 func (s *Store) ProposeConsoleSession(ctx context.Context, c db.ConsoleSessionCommand) (db.ConsoleSessionResult, error) {
-	if s.recoveryHeld && c.Action != "cleanup" && c.Action != "revoke" && c.Action != "recover" && c.Action != "oidc_logout" {
+	recovery := c.Action == "cleanup" || c.Action == "revoke" || c.Action == "recover" || c.Action == "oidc_logout"
+	if s.recoveryHeld && !recovery {
 		return db.ConsoleSessionResult{}, fmt.Errorf("%w: recovery_hold", db.ErrAdmissionHeld)
 	}
 	hash, err := c.Fingerprint()
@@ -33,7 +34,7 @@ func (s *Store) ProposeConsoleSession(ctx context.Context, c db.ConsoleSessionCo
 	if err := gob.NewEncoder(&data).Encode(db.Command{Version: version, Type: db.CmdConsoleSession, ConsoleSession: &c}); err != nil {
 		return db.ConsoleSessionResult{}, err
 	}
-	release, err := s.reserveProposal(data.Len())
+	release, err := s.reserveClassifiedProposal(data.Len(), recovery)
 	if err != nil {
 		return db.ConsoleSessionResult{}, err
 	}
