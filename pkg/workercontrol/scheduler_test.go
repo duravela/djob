@@ -139,6 +139,7 @@ func TestReconcilerSharesSlotsAcrossPoolsBeforeAnUnhealthyCatalogFinishes(t *tes
 func TestSlowDeploymentDoesNotBlockUnrelatedWorkAndShutdownJoinsIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		catalog := newDeploymentCatalog(8)
+		slowStarted := make(chan struct{})
 		var active, maximum, completed atomic.Int32
 		r := &Reconciler{Backend: catalog, Eligible: func(context.Context) bool { return true }, Runtime: runtimeCall(func(ctx context.Context, v db.WorkerDeployment) (Observation, error) {
 			n := active.Add(1)
@@ -149,13 +150,22 @@ func TestSlowDeploymentDoesNotBlockUnrelatedWorkAndShutdownJoinsIt(t *testing.T)
 				}
 			}
 			if v.ID == "worker-0000" {
+				close(slowStarted)
 				<-ctx.Done()
+				return Observation{}, ctx.Err()
+			}
+			// Dispatch order does not determine when goroutines enter the
+			// runtime. Measure progress while the slow deployment is active.
+			select {
+			case <-slowStarted:
+			case <-ctx.Done():
 				return Observation{}, ctx.Err()
 			}
 			completed.Add(1)
 			return Observation{State: "pending"}, nil
 		})}
 		cancel, done := runReconciler(t, r)
+		defer func() { cancel(); <-done }()
 		synctest.Wait()
 		require.EqualValues(t, 7, completed.Load())
 		require.GreaterOrEqual(t, maximum.Load(), int32(2))
