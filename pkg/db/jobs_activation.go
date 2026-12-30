@@ -92,7 +92,7 @@ func activateJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c ActivateJob, r *Jo
 	if at.Before(trigger.LastTransition) {
 		return reject("stale_time", "activation predates the trigger configuration")
 	}
-	if err := checkJobGrants(tx, c.TenantID, trigger.Template.Resources); err != nil {
+	if err := trigger.Template.checkResources(tx, c.TenantID, at); err != nil {
 		return err
 	}
 	all, own, err := scheduledPendingCounts(tx, c.TenantID, trigger.ID)

@@ -17,6 +17,7 @@ and reports what happened at the external system.
 | Follow a long operation | [operation/1](../handlers/OPERATIONS.md) | Submission receipt, provider ID, deadline and observations |
 | Coordinate limited resources | SetPhase, JobWait and JobWaitRelease | Pinned requirements, extra constraints and owned resource epochs |
 | Delegate | DependOn and Handover | A completion slot and the current controller subject |
+| Accept a provider notification | GrantOperationCallback, HintOperation and RevokeOperationCallback | One callback subject, operation ID and grant revision per run |
 | Limit cost and duration | [Inspect and manage grants](LIFECYCLE_API.md) | Pinned limits, next deadline, cumulative work and tenant usage |
 
 ## Start paused and hand off a report
@@ -87,7 +88,8 @@ the outcome until resume. There is no client-side check-then-subscribe race.
 | Identity | Checked at | What changes it |
 | --- | --- | --- |
 | Tenant and run ID | Every read and mutation | A purged run ID cannot be launched again |
-| Controller subject and revision | Replicated control change | Controlled launch, pause, resume, phase, dependency or handover |
+| Controller subject and revision | Replicated control change | Controlled launch, pause, resume, phase, dependency, handover, callback grant or revocation |
+| Operation callback subject, ID and grant revision | Replicated delivery of an empty reconciliation hint | Grant, replacement, revocation or handover |
 | Attempt, owner and lease | Every worker transition | Claim, renewal, expiry or attempt end |
 | Step | Checkpoint and action authorization | Committed handler decision |
 | Action sequence | Effect completion | New action authorization |
@@ -131,6 +133,18 @@ are separate observations. Conflicting bytes for a repeated event ID fail.
 An identical request can still return its original acknowledgement after
 a transfer. New commands by the former controller are refused.
 
+For a controlled, governed `operation/1` wait, a controller may name one
+tenant `operation_hint` subject using `GrantOperationCallback`. The control change
+is `{"expected_revision":"1","grant_callback":{"subject":"reports/callback","operation_id":"export-17"}}`.
+An authenticated callback adapter uses the resulting grant revision with
+[`HintOperation`](../handlers/OPERATIONS.md#delegating-an-operation-hint).
+The subject is a name, as for handover. Authentication and the tenant
+`operation_hint` role are checked on each delivery. This grant gives no read,
+signal, result, cancellation or control authority. To revoke, submit
+`{"expected_revision":"2","revoke_callback":true}` using the current
+control revision. Grant and revoke increment that revision. Handover
+also revokes the grant. Pause and resume preserve the grant revision.
+
 ## Pause, cancellation and recovery
 
 `Pause(ctx, req, rev)` fences new actions at commit. A previously authorized
@@ -143,6 +157,7 @@ racing quiescent release can commit its wait directly into the paused state.
 | --- | --- | --- |
 | Unowned ready or waiting | Checkpoint, original wake time and event key | Resume tests queued events, dependency and due time |
 | Running without a reservation | Known effects and checkpoint after cleanup | A fresh attempt can claim after resume |
+| Detached logical reservation | Original allocation and hold deadline, no worker lease | Resume and a matching wake permit a fresh attempt to reattach. Expiry blocks the retained units |
 | Live reserved session | Original worker, driver, lease and quotas | Resume continues the session. Expiry makes the outcome unknown and blocks resources |
 | Unconfirmed I/O | Existing authorization and lease | Wait for the result. Uncertainty requires reconciliation |
 
@@ -200,9 +215,16 @@ adopt it explicitly during rollout.
 
 ## Choose a resource boundary
 
+A [pool](../../../pkg/server/RESOURCE_CAPACITY.md) reserves one unit per
+attempt. Unknown outcomes and local cancellation after an action keep the
+affected pool units blocked until verified quiescence. A maintenance
+hold stops new claims while existing owners can continue to drain. Keep
+the reservation while a provider operation consumes constrained capacity.
+
 A claim always acquires the complete sorted union of the pinned definition,
 group and binding requirements plus current phase resources. A phase can
-replace its own extra requirements only at an unowned paused checkpoint.
+replace its own extra requirements only at an unowned paused checkpoint
+without a retained reservation.
 The union is bounded at 32 resources. Both selection and the actual claim
 check grants. Revocation or contention cannot leave a partial allocation.
 
@@ -213,6 +235,14 @@ quiesces and closes its driver before proposing the checkpoint. The engine
 then releases the entire reservation, ends the attempt and returns its
 concurrency slot atomically. Cleanup failure blocks reuse. If a callback
 is already queued, the next worker must still claim fresh epochs.
+
+Use [`reserve_on_wait`](../handlers/OPERATIONS.md#worker-independent-reservations)
+on a governed `operation/1` definition when a provider operation occupies
+a logical unit between short exchanges. The driver closes before the wait.
+The next worker must match the same allocation epochs, tenant and run.
+It must have a fresh attempt and current grants. This preserves the
+resource hold deadline and the original claim charge. Further calls
+remain subject to [action rates](../../../pkg/server/RESOURCE_RATES.md).
 
 For a controlled run, a spawned child or a release wait, a handler can
 consume one signal and wait again on the same key. Only another queued
@@ -301,11 +331,15 @@ share the Jobs receipt namespace. Reuse a request ID exclusively for
 one immutable mutation.
 
 Follow the [upgrade and recovery procedure](LIFECYCLES.md#upgrade-and-recovery)
-before resuming traffic. The first v30 run command activates format 23,
+before resuming traffic. The first v31 run command activates format 24,
 including ordinary launches and rejected commands that reach the state
-machine. The v27 control, v28 lifecycle and v29 recovery records remain
-readable. Worker protocol versions and the public Jobs protobuf schema
-are unchanged. Upgrade independent workers to enforce the final
+machine. The v27 control, v28 lifecycle, v29 recovery and v30 coordination
+records remain readable. Pool registration and maintenance can activate
+format 25 (v32). Rate policy changes can activate format 26 (v33) and
+reservation definitions or waits can activate format 27 (v34). The Jobs
+protobuf adds resource fields and platform mutations. Worker protocol
+versions are unchanged. Upgrade independent workers to recognize the
+reservation option and enforce the final
 [submission deadline check](../handlers/OPERATIONS.md#recovery-timers-and-exclusion).
 
 ## Executable checks

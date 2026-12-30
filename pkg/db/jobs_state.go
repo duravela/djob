@@ -9,6 +9,7 @@ import (
 	"time"
 
 	djob "github.com/duravela/djob/sdk/go"
+	"github.com/duravela/djob/sdk/go/handlers"
 	"go.etcd.io/bbolt"
 )
 
@@ -37,6 +38,15 @@ var (
 
 func initializeJobState(tx *bbolt.Tx) error {
 	meta := tx.Bucket(metadataBucket)
+	if meta.Get(formatKey)[0] >= jobCallbackFormat {
+		applied, err := readAppliedIndex(tx)
+		if err != nil {
+			return err
+		}
+		if _, err := observationBaseline(tx, applied); err != nil {
+			return err
+		}
+	}
 	version := meta.Get(jobStateVersionKey)
 	if version != nil {
 		if !bytes.Equal(version, []byte{1}) {
@@ -249,7 +259,7 @@ func noJobChannelReservation(tx *bbolt.Tx, channel *CommunicationChannel) error 
 	return nil
 }
 
-func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, version uint32) error {
+func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, version uint32, observation *jobCommit) error {
 	c := command.Job.normalized()
 	s := jobChanges{}
 	r := &JobResult{}
@@ -370,6 +380,7 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		r.Binding = &v
 	case c.PutDefinition != nil:
 		v := c.PutDefinition.Definition
+		v.ReservationProfile = version >= JobReservationCommandVersion && handlers.HasReservationOption(v)
 		if err := checkWorkerRouting(tx, v.TenantID, v); err != nil {
 			return err
 		}
@@ -387,6 +398,14 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		}
 		if v.Runtime != "" && !validIdentity(v.Runtime) {
 			return reject("invalid", "runtime must be a valid identity")
+		}
+		if v.ReservationProfile {
+			if v.BindingID == "" {
+				return reject("invalid", "operation requires a driver binding")
+			}
+			if _, err := handlers.OperationDeadline(JobRun{Definition: v, Binding: &JobBinding{}, CreatedAt: command.At}); err != nil {
+				return reject("invalid", err.Error())
+			}
 		}
 		if err := validateResourceIDs(v.Resources); err != nil {
 			return err
@@ -420,7 +439,11 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		r.Definition = &v
 	case c.PutResource != nil:
 		v := c.PutResource.Spec
-		if !validIdentity(v.ID) || v.Capacity != 1 || (v.Duplex != "none" && v.Duplex != "half" && v.Duplex != "full") || (v.ChannelID != "" && v.ChannelID != v.ID) {
+		pool := version >= JobCapacityCommandVersion && v.Capacity > 1
+		if pool && (v.Capacity > MaxJobResourceCapacity || v.Duplex != "none" || v.ChannelID != "") {
+			return reject("invalid", fmt.Sprintf("pools require capacity 2..%d, duplex none and no gateway", MaxJobResourceCapacity))
+		}
+		if !validIdentity(v.ID) || (!pool && v.Capacity != 1) || (v.Duplex != "none" && v.Duplex != "half" && v.Duplex != "full") || (v.ChannelID != "" && v.ChannelID != v.ID) {
 			return reject("invalid", "resource requires a canonical ID, duplex mode, and exclusive capacity 1; gateway links must use the channel ID")
 		}
 		resource := &JobResource{Spec: v, State: ResourceAvailable}
@@ -429,14 +452,14 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 			if err != nil {
 				return err
 			}
-			if resource.State != ResourceAvailable || resource.Spec.ChannelID != v.ChannelID {
+			if resource.State != ResourceAvailable || len(resource.Allocations) != 0 || resource.Spec.ChannelID != v.ChannelID {
 				return reject("resource_busy", "resource must be available and its gateway authority cannot be changed")
 			}
 		}
 		if resource.Revision != c.PutResource.ExpectedRevision || resource.Revision == math.MaxUint64 {
 			return reject("revision_conflict", "resource revision changed")
 		}
-		if command.At.Before(resource.LastTransition) {
+		if command.At.Before(resource.LastTransition) || command.At.Before(resource.MaintenanceChangedAt) || command.At.Before(resource.RateChangedAt) {
 			return reject("stale_time", "resource configuration predates its last transition")
 		}
 		if v.ChannelID != "" {
@@ -447,6 +470,10 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		resource.Spec, resource.Revision, resource.LastTransition = v, resource.Revision+1, command.At
 		s.put(jobResourcesBucket, v.ID, resource)
 		r.Resource = resource
+	case c.SetMaintenance != nil:
+		err = setResourceMaintenance(tx, &s, command, *c.SetMaintenance, r)
+	case c.SetRate != nil:
+		err = setResourceRate(tx, &s, command, *c.SetRate, r)
 	case c.Grant != nil:
 		v := c.Grant.Grant
 		if _, err := requireJobTenant(tx, v.TenantID); err != nil {
@@ -481,6 +508,8 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		err = advanceJob(tx, &s, command, *c.Advance, r)
 	case c.CompleteAction != nil:
 		err = completeJobAction(tx, &s, command.At, *c.CompleteAction, r)
+	case c.OperationHint != nil:
+		err = hintOperation(tx, &s, command, *c.OperationHint, r)
 	case c.Signal != nil:
 		err = signalJob(tx, &s, command.At, *c.Signal, r)
 	case c.Cancel != nil:
@@ -500,9 +529,15 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 	if err := guardLifecycle(command, r, len(s) == 0); err != nil {
 		return err
 	}
+	if run := r.Run; run != nil && run.Reservation != nil && run.Status.Terminal() {
+		if err := blockDetachedReservation(tx, &s, run, lifecycleTime(command)); err != nil {
+			return err
+		}
+	}
 	if err := settleJobDependencies(tx, &s); err != nil {
 		return err
 	}
+	accountingOnly := len(s) == 0 || c.Renew != nil
 	if err := accountLifecycles(tx, &s, command, r); err != nil {
 		return err
 	}
@@ -516,6 +551,9 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		return err
 	}
 	if err := s.apply(tx); err != nil {
+		return err
+	}
+	if err := observation.observe(tx, s, accountingOnly); err != nil {
 		return err
 	}
 	result.Job = r
@@ -540,7 +578,7 @@ func launchWithControl(tx *bbolt.Tx, s *jobChanges, at time.Time, c LaunchJob, c
 	if tx.Bucket(jobRunsBucket).Get([]byte(key)) != nil {
 		return reject("already_exists", "run already exists in this tenant")
 	}
-	template, err := resolveJobTemplate(tx, c.TenantID, c.DefinitionID, c.DefinitionRevision)
+	template, err := resolveJobTemplate(tx, c.TenantID, c.DefinitionID, c.DefinitionRevision, at)
 	if err != nil {
 		return err
 	}
@@ -555,7 +593,7 @@ func launchWithControl(tx *bbolt.Tx, s *jobChanges, at time.Time, c LaunchJob, c
 	return nil
 }
 
-func resolveJobTemplate(tx *bbolt.Tx, tenant, definitionID string, revision uint64) (*JobTemplate, error) {
+func resolveJobTemplate(tx *bbolt.Tx, tenant, definitionID string, revision uint64, at time.Time) (*JobTemplate, error) {
 	d, err := readRecord[JobDefinition](tx, jobDefinitionsBucket, jobKey(tenant, definitionID))
 	if err != nil {
 		return nil, err
@@ -594,7 +632,7 @@ func resolveJobTemplate(tx *bbolt.Tx, tenant, definitionID string, revision uint
 	if err := validateResourceIDs(run.Resources); err != nil {
 		return nil, err
 	}
-	if err := checkJobGrants(tx, tenant, run.Resources); err != nil {
+	if err := run.checkResources(tx, tenant, at); err != nil {
 		return nil, err
 	}
 	return run, nil

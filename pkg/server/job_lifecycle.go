@@ -24,6 +24,7 @@ type lifecycleRef struct {
 }
 
 func (s *jobsServer) registerLifecycleHTTP(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/jobs/v1/diagnostics", s.jobDiagnosticsHTTP)
 	for _, path := range []string{"", "/change", "/audit"} {
 		mux.HandleFunc("POST /api/jobs/v1/lifecycle"+path, s.lifecycleHTTP(path))
 	}

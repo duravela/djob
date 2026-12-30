@@ -37,7 +37,7 @@ roles and audit lookup. A job writer cannot change its own limits.
 
 ## Default budgets
 
-These are the v28 through v30 [defaults](../lifecycle.go). A platform operator can
+These are the v28 through v34 [defaults](../lifecycle.go). A platform operator can
 replace the complete policy. Individual limits are pinned at launch.
 Tenant ceilings apply to subsequent growth immediately. A lower ceiling
 does not evict an owner or erase a receipt.
@@ -109,12 +109,16 @@ The effective deadline is the earliest of the following applicable times.
 | Lifetime | Admission, including time spent queued | An authorized extension moves the expiry |
 | Idle | Admission or last recorded progress | A successful non-observation action, a changed checkpoint decision or consumption of a non-operation command |
 | Pause | First committed pause intent, including launch paused | Acknowledged resume clears the pause clock |
-| Resource hold | Claim with one or more resources | Verified release ends the hold. A new claim starts another hold |
+| Resource hold | Claim with one or more resources | Verified release ends the hold. Reattaching the same reservation preserves its clock |
 
 A lease renewal, read, queued event, pending poll, resume, handover or
 grant extension cannot reset idle time. A pause is charged from its
 request, even while the worker is settling an action. A pause that
-retains a device continues using the same hold clock. An operation that
+retains a device continues using the same hold clock. A detached
+[logical reservation](../handlers/OPERATIONS.md#worker-independent-reservations)
+returns running quota and keeps the held-resource charge, even while
+paused. A reattachment consumes a new attempt and uses the original
+hold deadline. An operation that
 legitimately needs eight hours of observation needs an idle allowance
 covering that wait. Set its handler deadline earlier than the engine
 deadline if the provider requires an explicit cancellation or final check.
@@ -210,7 +214,8 @@ transition can admit work.
 History measures logical retained work. An initial run and each full run
 receipt cost 8 KiB apiece plus the payload bytes they carry. The charge
 includes repeated copies of input, configuration, checkpoint, action,
-event, activation, result, error, handover and dependency data. Action
+event, activation, result, error, handover, callback subject and operation
+ID, and dependency data. Action
 and inbox records add 1 KiB plus their payload. Attaching or detaching a
 reverse link on an existing prerequisite charges the governed parent
 1 KiB per update. It leaves the prerequisite's budget and deadlines
@@ -263,6 +268,12 @@ planning. Maintain upstream connection and bandwidth controls. Watch
 resources and unresolved outcomes. Embedded callback hosts must supply
 their own admission middleware.
 
+[Delegated operation hints](../handlers/OPERATIONS.md#delegating-an-operation-hint)
+use the callback lane. New grants and notifications require ordinary
+admission and history capacity. A paused run can queue a hint. Delivery
+and observation leave the idle clock unchanged. Revocation can drain
+under quota pressure and leaves prior notifications intact.
+
 ## Upgrade and recovery
 
 1. Take a verified snapshot. Quiesce generic job mutations, including
@@ -270,9 +281,17 @@ their own admission middleware.
    reconcile live physical sessions before stopping their controllers.
 2. Upgrade every controller and recovery tool before allowing any new
    run transitions. If background services cannot be isolated, perform
-   a coordinated stop and upgrade. The first replicated v30 job command
-   activates database format 23 even on rejection. Ordinary launches,
-   renewals, purges and scheduled work can activate it. Older binaries must
+   a coordinated stop and upgrade. The first replicated v31 job command
+   activates database format 24 even on rejection. Ordinary launches,
+   renewals, purges and scheduled work can activate it. A replicated
+   [pool or maintenance command](../../../pkg/server/RESOURCE_CAPACITY.md)
+   activates format 25 (v32), even on rejection or receipt replay. A
+   [resource rate change](../../../pkg/server/RESOURCE_RATES.md) likewise
+   activates format 26 (v33). A definition containing the reservation
+   option or a reservation wait can activate format 27 (v34) on the same
+   terms. Upgrade workers before enabling the new mode. This
+   preserves the original observation baseline for v31 runs. Update the
+   console and strict JSON clients for the additive resource fields. Older binaries must
    stay off activated data. Upgrade independent workers as well for the
    final deadline check after driver setup. Worker v1/v2 message schemas
    are unchanged.
@@ -288,7 +307,7 @@ their own admission middleware.
    resuming execution. Inspect deadlines, grant revisions and charges
    after recovery. Restore refuses a missing activated lifecycle bucket.
 
-Existing v28 and v29 log entries replay under their original rules. A
+Existing v28 through v31 log entries replay under their original rules. A
 retry of the same request retains its receipt. The upgrade does not refund
 old charges, reopen elapsed grants or undo a provider submission. Reconcile
 any unresolved external work before issuing a replacement.
@@ -314,7 +333,7 @@ Run the focused checks from the repository root, followed by the full suite.
 ```sh
 go test -race -count=2 ./pkg/db ./pkg/jobs ./pkg/scheduler ./pkg/store \
   ./pkg/server ./pkg/node ./sdk/go/... -run \
-  'Test(Coordination|HistoricalJobReplay|InteractiveJobInterleavings|OperationNoFirst|OperationSubmit|RemoteWorkerExpired|IndependentWorkerRechecks|CommittedRelease|Lifecycle|Recovery|SessionLoss|OperationSessionLoss|Dispatch|JobMaintenance|JobLifecycle|TriggerLifecycle|JobIngress|JobHandle|Handle|Await|AutomaticReceiptRetention|ReceiptRetention|ProposalReserve|RaftGenericConversation)'
+  'Test(OperationCallback|Coordination|HistoricalJobReplay|InteractiveJobInterleavings|OperationNoFirst|OperationSubmit|RemoteWorkerExpired|IndependentWorkerRechecks|CommittedRelease|Lifecycle|Recovery|SessionLoss|OperationSessionLoss|Dispatch|JobMaintenance|JobLifecycle|TriggerLifecycle|JobIngress|JobHandle|Handle|Await|AutomaticReceiptRetention|ReceiptRetention|ProposalReserve|RaftGenericConversation)'
 ./scripts/test-workspace.sh
 ```
 

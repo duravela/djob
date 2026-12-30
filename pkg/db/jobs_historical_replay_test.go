@@ -57,6 +57,10 @@ func TestHistoricalJobReplay(t *testing.T) {
 		{"cc5e14a", 26, 7, 23, 1},
 		{"7f6befa", 28, 21, 34, 4},
 		{"4a84f16", 29, 22, 34, 4},
+		{"27b4030", 30, 23, 34, 4},
+		{"8c0927d", 31, 24, 34, 4},
+		{"f405984", 32, 24, 34, 4},
+		{"77b9c5c", 33, 24, 34, 4},
 	} {
 		f := readJobHistory(t, tc.revision)
 		require.Equal(t, tc.version, f.Version)
@@ -143,7 +147,8 @@ func (f jobHistoryFixture) replay(t *testing.T, mode string, format byte) {
 		retries[i] = logEntry(t, q.LastAppliedIndex()+entry.Index, cmd)
 	}
 	apply(retries, f.Retries)
-	verifyFormat(CurrentDatabaseFormat)
+	// No pooled registration or maintenance command was proposed.
+	verifyFormat(jobCallbackFormat)
 	verifyRuns()
 	after, err := q.GetJobLifecycleUsage("t")
 	require.NoError(t, err)

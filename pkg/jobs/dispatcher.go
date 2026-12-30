@@ -65,7 +65,7 @@ func (d *Dispatcher) retryClaim(key dispatchKey, now time.Time) {
 func (d *Dispatcher) retryTimer(timer *time.Timer) <-chan time.Time {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	var earliest time.Time
+	earliest := d.rateWake
 	for _, r := range d.retries {
 		if r.until.IsZero() {
 			continue
@@ -85,6 +85,9 @@ func (d *Dispatcher) consumeRetryWake() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := time.Now()
+	if !now.Before(d.rateWake) {
+		d.rateWake = time.Time{}
+	}
 	for key, r := range d.retries {
 		if !r.until.IsZero() && !now.Before(r.until) {
 			r.until = time.Time{}
@@ -104,6 +107,7 @@ func (d *Dispatcher) resourceChanges() <-chan struct{} {
 // cursor is rebuildable; durable readiness, claims, quotas and resource admission
 // live in the FSM. Other workers and policies can safely contend for those claims.
 type Dispatcher struct {
+	rateWake      time.Time // one coalesced hint, independent of the queue length
 	cfg           DispatchConfig
 	backend       DispatchBackend
 	worker        *Worker
@@ -176,6 +180,17 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if !page.RetryAt.IsZero() {
+		d.mu.Lock()
+		if d.rateWake.IsZero() || page.RetryAt.Before(d.rateWake) {
+			d.rateWake = page.RetryAt
+			select {
+			case d.retryChanged <- struct{}{}:
+			default:
+			}
+		}
+		d.mu.Unlock()
+	}
 	started := 0
 	for _, entry := range page.Entries {
 		if err := ctx.Err(); err != nil {
@@ -236,7 +251,7 @@ func expectedAdmission(err error) bool {
 
 func retryClaimRejection(code string) bool {
 	switch code {
-	case "resource_busy", "resource_denied", "channel_busy", "quota_exceeded", "lifecycle_limit":
+	case "resource_busy", "resource_rate_claim", "resource_denied", "channel_busy", "quota_exceeded", "lifecycle_limit":
 		return true
 	}
 	return false
@@ -256,6 +271,13 @@ func (d *Dispatcher) execute(key dispatchKey) {
 	var rejection *db.CommandRejection
 	if result.Run == nil && errors.As(err, &rejection) && retryClaimRejection(rejection.Code) {
 		d.retryClaim(key, time.Now())
+		// Discovery handles long waits and notices policy changes. Do
+		// not let a stale rejection suppress an eligible job for hours.
+		if rejection.Code == "resource_rate_claim" && rejection.RetryAt.Before(d.retries[key].until) && rejection.RetryAt.After(time.Now()) {
+			r := d.retries[key]
+			r.until = rejection.RetryAt
+			d.retries[key] = r
+		}
 	} else {
 		delete(d.retries, key)
 	}

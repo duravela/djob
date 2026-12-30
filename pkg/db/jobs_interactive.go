@@ -29,6 +29,7 @@ func cloneControl(c *djob.JobControlState) *djob.JobControlState {
 	out := jobCopy(c)
 	if out != nil {
 		out.Handover = bytes.Clone(c.Handover)
+		out.Callback = jobCopy(c.Callback)
 		out.Phase = jobCopy(c.Phase)
 		if out.Phase != nil {
 			out.Phase.Resources = slices.Clone(c.Phase.Resources)
@@ -55,7 +56,7 @@ func validController(id string) bool {
 
 func controlOperationCount(v djob.JobControlChange) int {
 	n := 0
-	for _, selected := range []bool{v.Launch != nil, v.Pause, v.Resume, v.Phase != nil, v.Handover != nil, v.Dependency != nil, v.Signal != nil, v.Cancel != nil, v.OperatorCancel != nil} {
+	for _, selected := range []bool{v.Launch != nil, v.Pause, v.Resume, v.Phase != nil, v.Handover != nil, v.Dependency != nil, v.Signal != nil, v.Cancel != nil, v.OperatorCancel != nil, v.GrantCallback != nil, v.RevokeCallback} {
 		if selected {
 			n++
 		}
@@ -105,7 +106,7 @@ func controlJob(tx *bbolt.Tx, s *jobChanges, command StateCommand, c ControlJob,
 		return nil
 	}
 	if m := v.Signal; m != nil {
-		return deliverJobEvent(tx, s, at, SignalJob{TenantID: c.TenantID, RunID: c.RunID, EventID: m.EventID, Key: m.Key, Data: m.Data}, r, true)
+		return deliverJobEvent(tx, s, at, SignalJob{TenantID: c.TenantID, RunID: c.RunID, EventID: m.EventID, Key: m.Key, Data: m.Data}, r, run)
 	}
 	if v.Cancel != nil {
 		return requestJobCancellation(tx, s, command, CancelJob{TenantID: c.TenantID, RunID: c.RunID, Reason: v.Cancel.Reason}, r, true)
@@ -142,10 +143,20 @@ func controlJob(tx *bbolt.Tx, s *jobChanges, command StateCommand, c ControlJob,
 		if err := resumeJob(tx, run, observed); err != nil {
 			return err
 		}
+	case v.GrantCallback != nil:
+		if err := grantOperationCallback(tx, run, *v.GrantCallback, lifecycleTime(command)); err != nil {
+			return err
+		}
+	case v.RevokeCallback:
+		if control.Callback == nil {
+			return reject("not_ready", "no operation callback grant")
+		}
+		control.Callback = nil
 	case v.Handover != nil:
 		if !validController(v.Handover.Controller) || len(v.Handover.Context) > 64<<10 {
 			return reject("invalid", "handover needs a controller and at most 64 KiB of context")
 		}
+		control.Callback = nil
 		control.Controller = v.Handover.Controller
 		control.Handover = bytes.Clone(v.Handover.Context)
 	case v.Phase != nil:
@@ -165,7 +176,7 @@ func controlJob(tx *bbolt.Tx, s *jobChanges, command StateCommand, c ControlJob,
 }
 
 func selectJobPhase(tx *bbolt.Tx, run *JobRun, phase djob.JobPhase) error {
-	if run.OwnerID != "" || run.Status != JobPaused {
+	if run.OwnerID != "" || run.Reservation != nil || run.Status != JobPaused {
 		return reject("not_ready", "phase changes require an unowned paused checkpoint")
 	}
 	if !validIdentity(phase.Name) {
@@ -187,7 +198,7 @@ func selectJobPhase(tx *bbolt.Tx, run *JobRun, phase djob.JobPhase) error {
 	if err := validateResourceIDs(ids); err != nil {
 		return err
 	}
-	if err := checkJobGrants(tx, run.TenantID, ids); err != nil {
+	if err := checkRunResources(tx, run, ids); err != nil {
 		return err
 	}
 	phase.Resources = slices.Clone(phase.Resources)

@@ -61,6 +61,13 @@ func newRuntimeMetrics(s *topLevelServer) *runtimeMetrics {
 	m.registry.MustRegister(newAdmissionMetricsCollector(s.admission))
 	m.registry.MustRegister(newRuntimeResourcesCollector())
 	ingress := s.jobs.ingress
+	m.registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "djob_job_waits_active", Help: "Admitted resumable waits on this member, including final reads",
+	}, func() float64 {
+		ingress.ordinary.mu.Lock()
+		defer ingress.ordinary.mu.Unlock()
+		return float64(ingress.ordinary.global.waiting)
+	}))
 	for kind, lane := range map[string]*jobLane{
 		"ordinary": ingress.ordinary, "cancellation": ingress.cancellation, "recovery": ingress.recovery, "callback": ingress.callback,
 	} {

@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/gob"
 	"errors"
 	"fmt"
@@ -70,7 +71,7 @@ func writeRecord(tx *bbolt.Tx, bucket []byte, id string, record any) error {
 	return tx.Bucket(bucket).Put([]byte(id), data.Bytes())
 }
 
-func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32) (StateResult, error) {
+func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32, observation *jobCommit) (StateResult, error) {
 	if err := command.Validate(); err != nil {
 		return StateResult{}, fmt.Errorf("invalid state envelope: %w", err)
 	}
@@ -155,6 +156,18 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32) (Stat
 			if version >= JobCoordinationCommandVersion {
 				required = jobCoordinationFormat
 			}
+			if version >= JobCallbackCommandVersion {
+				required = jobCallbackFormat
+			}
+			if version >= JobCapacityCommandVersion {
+				required = jobCapacityFormat
+			}
+			if version >= JobRateCommandVersion {
+				required = jobRateFormat
+			}
+			if version >= JobReservationCommandVersion {
+				required = jobReservationFormat
+			}
 			// Format 19 requires this bucket even for installations with no sessions.
 			if tx.Bucket(metadataBucket).Get(formatKey)[0] < 19 {
 				if _, err := tx.CreateBucketIfNotExists(oidcLogoutBucket); err != nil {
@@ -163,6 +176,11 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32) (Stat
 			}
 		}
 		if tx.Bucket(metadataBucket).Get(formatKey)[0] < required {
+			if required >= jobCallbackFormat && tx.Bucket(metadataBucket).Get(formatKey)[0] < jobCallbackFormat {
+				if err := tx.Bucket(metadataBucket).Put(jobObservationStartKey, binary.BigEndian.AppendUint64(nil, observation.index)); err != nil {
+					return StateResult{}, err
+				}
+			}
 			if err := tx.Bucket(metadataBucket).Put(formatKey, []byte{required}); err != nil {
 				return StateResult{}, err
 			}
@@ -205,7 +223,7 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32) (Stat
 			transitionErr = checkWorkerClaim(tx, command)
 		}
 		if transitionErr == nil {
-			transitionErr = transitionJob(tx, command, &result, version)
+			transitionErr = transitionJob(tx, command, &result, version, observation)
 		}
 	} else if command.PutSchedule != nil || command.PauseSchedule != nil || command.Materialize != nil {
 		transitionErr = transitionSchedule(tx, command, &result)
@@ -369,6 +387,9 @@ func transitionState(tx *bbolt.Tx, command StateCommand, result *StateResult) er
 		if channel.State != ChannelAvailable || channel.ActiveAttemptID != "" {
 			return reject("channel_busy", "channel is unavailable; expiry alone does not authorize takeover")
 		}
+		if err := checkResourceMaintenance(tx, channel.ID, command.At); err != nil {
+			return err
+		}
 		if channel.Epoch == ^uint64(0) {
 			return reject("exhausted", "channel epoch exhausted")
 		}
@@ -462,6 +483,9 @@ func transitionState(tx *bbolt.Tx, command StateCommand, result *StateResult) er
 		}
 		if channel.State != ChannelOwned || channel.ActiveAttemptID != "" {
 			return reject("channel_busy", "channel is occupied or draining")
+		}
+		if err := checkResourceMaintenance(tx, channel.ID, command.At); err != nil {
+			return err
 		}
 		run, err = readRecord[Run](tx, runsBucket, c.RunID)
 		if err != nil {
@@ -668,6 +692,11 @@ func transitionState(tx *bbolt.Tx, command StateCommand, result *StateResult) er
 			run.ReadySince = command.At
 		}
 		if err := checkRunCapacity(tx, *run); err != nil {
+			return err
+		}
+	}
+	if command.Claim != nil {
+		if err := chargeGatewayClaim(tx, command); err != nil {
 			return err
 		}
 	}

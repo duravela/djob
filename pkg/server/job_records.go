@@ -3,6 +3,7 @@ package server
 import (
 	"github.com/duravela/djob/pkg/db"
 	jp "github.com/duravela/djob/pkg/proto/jobs/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 func jobKind(kind jp.Kind) db.JobRecordKind {
@@ -99,6 +100,17 @@ func genericBinding(d *db.JobBinding, summary bool) *jp.Binding {
 	}
 	return v
 }
+
+func genericRate(p *db.ResourceRatePolicy) *jp.ResourceRatePolicy {
+	if p == nil {
+		return nil
+	}
+	return &jp.ResourceRatePolicy{
+		ClaimIntervalNs: proto.Int64(int64(p.ClaimInterval)), ClaimBurst: proto.Uint32(p.ClaimBurst),
+		ActionIntervalNs: proto.Int64(int64(p.ActionInterval)), ActionBurst: proto.Uint32(p.ActionBurst),
+	}
+}
+
 func genericSpec(d db.ResourceSpec) *jp.ResourceSpec {
 	return &jp.ResourceSpec{Id: d.ID, Duplex: d.Duplex, Capacity: d.Capacity, ChannelId: d.ChannelID}
 }
@@ -184,7 +196,25 @@ func genericRecord(d db.JobRecord, summary bool) *jp.Record {
 	case d.Resource != nil:
 		v := d.Resource
 		r.Reference.Kind, r.Reference.Id = jp.Kind_RESOURCE, v.Spec.ID
-		r.Value = &jp.Record_Resource{Resource: &jp.Resource{Spec: genericSpec(v.Spec), Revision: v.Revision, Epoch: v.Epoch, State: string(v.State), OwnerTenantId: v.TenantID, RunId: v.RunID, AttemptId: v.AttemptID, OwnerId: v.OwnerID, ChannelEpoch: v.ChannelEpoch, LeaseUntil: timestamp(v.LeaseUntil), LastTransition: timestamp(v.LastTransition)}}
+		resource := &jp.Resource{
+			Spec: genericSpec(v.Spec), Revision: v.Revision, Epoch: v.Epoch, State: string(v.State),
+			MaintenanceChangedAt: timestamp(v.MaintenanceChangedAt),
+			RateChangedAt:        timestamp(v.RateChangedAt),
+			Rate:                 genericRate(v.Rate), ClaimNextAt: timestamp(v.ClaimNextAt), ActionNextAt: timestamp(v.ActionNextAt),
+			OwnerTenantId: v.TenantID, RunId: v.RunID, AttemptId: v.AttemptID, OwnerId: v.OwnerID,
+			ChannelEpoch: v.ChannelEpoch, LeaseUntil: timestamp(v.LeaseUntil), LastTransition: timestamp(v.LastTransition),
+		}
+		if h := v.Maintenance; h != nil {
+			resource.Maintenance = &jp.ResourceMaintenance{Actor: h.Actor, Reason: h.Reason, At: timestamp(h.At)}
+		}
+		for _, a := range v.Reservations() {
+			resource.Allocations = append(resource.Allocations, &jp.ResourceAllocation{
+				Epoch: a.Epoch, State: string(a.State), OwnerTenantId: a.TenantID, RunId: a.RunID,
+				AttemptId: a.AttemptID, OwnerId: a.OwnerID, ChannelEpoch: a.ChannelEpoch,
+				LeaseUntil: timestamp(a.LeaseUntil), LastTransition: timestamp(a.LastTransition),
+			})
+		}
+		r.Value = &jp.Record_Resource{Resource: resource}
 	case d.Grant != nil:
 		v := d.Grant
 		r.Reference.Kind, r.Reference.TenantId, r.Reference.Id = jp.Kind_GRANT, v.TenantID, v.ResourceID
@@ -219,7 +249,11 @@ func genericRecord(d db.JobRecord, summary bool) *jp.Record {
 	case d.Resolution != nil:
 		v := d.Resolution
 		r.Reference.Kind, r.Reference.TenantId, r.Reference.Id = jp.Kind_RESOLUTION, v.TenantID, v.RequestID
-		r.Value = &jp.Record_Resolution{Resolution: &jp.Resolution{RequestId: v.RequestID, TenantId: v.TenantID, RunId: v.RunID, ResourceId: v.ResourceID, Actor: v.Actor, Reason: v.Reason, Epoch: v.Epoch, Status: string(v.Status), Quiescent: v.Quiescent, At: timestamp(v.At)}}
+		r.Value = &jp.Record_Resolution{Resolution: &jp.Resolution{
+			RequestId: v.RequestID, TenantId: v.TenantID, RunId: v.RunID, ResourceId: v.ResourceID, Actor: v.Actor, Reason: v.Reason,
+			Epoch: v.Epoch, Status: string(v.Status), Quiescent: v.Quiescent, At: timestamp(v.At),
+			MaintenanceOperation: v.MaintenanceOperation, ResourceRevision: v.ResourceRevision, RateOperation: v.RateOperation, Rate: genericRate(v.Rate),
+		}}
 	}
 	return r
 }

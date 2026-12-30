@@ -14,14 +14,15 @@ import (
 // Public job values belong to the SDK. Aliases preserve existing engine APIs
 // and serialized field shapes; catalog records and durable commands stay here.
 type (
-	JobGroup      = djob.JobGroup
-	JobDefinition = djob.JobDefinition
-	JobBinding    = djob.JobBinding
-	JobStatus     = djob.JobStatus
-	EffectStatus  = djob.EffectStatus
-	JobAction     = djob.JobAction
-	JobRun        = djob.JobRun
-	JobEvent      = djob.JobEvent
+	JobGroup       = djob.JobGroup
+	JobDefinition  = djob.JobDefinition
+	JobBinding     = djob.JobBinding
+	JobStatus      = djob.JobStatus
+	EffectStatus   = djob.EffectStatus
+	JobAction      = djob.JobAction
+	JobRun         = djob.JobRun
+	JobReservation = djob.JobReservation
+	JobEvent       = djob.JobEvent
 )
 
 const (
@@ -51,30 +52,59 @@ type ResourceState string
 const (
 	ResourceAvailable ResourceState = "available"
 	ResourceOwned     ResourceState = "owned"
+	ResourceReserved  ResourceState = "reserved" // Logical allocation with no executing owner.
 	ResourceBlocked   ResourceState = "blocked"
 )
 
+// MaxJobResourceCapacity bounds the allocation table loaded by a single claim.
+const MaxJobResourceCapacity = 64
+
 // ResourceSpec describes a canonical, cluster-wide contention boundary.
-// The initial profile is exclusive, including full duplex links.
+// Physical channels and duplex links remain exclusive.
 type ResourceSpec struct {
 	ID        string
 	Duplex    string // "none", "half", or "full"; a catalog fact, not group policy.
-	Capacity  uint32 // Currently exactly one. Other admission profiles can follow.
+	Capacity  uint32 // One slot per claiming attempt.
 	ChannelID string // Optional bridge to the existing gateway authority; equals ID.
 }
 
+// JobResourceAllocation is one independently fenced unit of a shared pool.
+type JobResourceAllocation struct {
+	Epoch                               uint64
+	State                               ResourceState
+	TenantID, RunID, AttemptID, OwnerID string
+	ChannelEpoch                        uint64
+	LeaseUntil, LastTransition          time.Time
+}
+
+type ResourceMaintenance struct {
+	Actor, Reason string
+	At            time.Time
+}
+
+// JobResource stores the epoch high-water mark even after the last release.
+// Exclusive resources keep their original, flat owner representation.
 type JobResource struct {
-	Spec           ResourceSpec
-	Revision       uint64
-	Epoch          uint64
-	State          ResourceState
-	TenantID       string
-	RunID          string
-	AttemptID      string
-	OwnerID        string
-	ChannelEpoch   uint64
-	LeaseUntil     time.Time
-	LastTransition time.Time
+	Rate                 *ResourceRatePolicy `json:",omitempty"`
+	ClaimNextAt          time.Time           `json:",omitzero"`
+	ActionNextAt         time.Time           `json:",omitzero"`
+	ClaimFullAt          time.Time           `json:",omitzero"`
+	ActionFullAt         time.Time           `json:",omitzero"`
+	RateChangedAt        time.Time           `json:",omitzero"`
+	Spec                 ResourceSpec
+	Revision             uint64
+	Epoch                uint64
+	State                ResourceState
+	TenantID             string
+	RunID                string
+	AttemptID            string
+	OwnerID              string
+	ChannelEpoch         uint64
+	LeaseUntil           time.Time
+	LastTransition       time.Time
+	Allocations          []JobResourceAllocation `json:",omitempty"`
+	Maintenance          *ResourceMaintenance    `json:",omitempty"`
+	MaintenanceChangedAt time.Time               `json:",omitzero"`
 }
 
 type ResourceGrant struct {
@@ -115,6 +145,12 @@ type PutJobResource struct {
 	Spec             ResourceSpec
 	ExpectedRevision uint64
 }
+type SetResourceMaintenance struct {
+	ResourceID       string
+	ExpectedRevision uint64
+	Hold             bool
+	Actor, Reason    string
+}
 type PutResourceGrant struct {
 	Grant            ResourceGrant
 	ExpectedRevision uint64
@@ -138,6 +174,7 @@ const (
 	JobDoAction    = djob.JobDoAction
 	JobCheckpoint  = djob.JobCheckpoint
 	JobWaitRelease = djob.JobWaitRelease
+	JobWaitReserve = djob.JobWaitReserve
 	JobWait        = djob.JobWait
 	JobComplete    = djob.JobComplete
 )
@@ -162,6 +199,8 @@ type AdvanceJob struct {
 	// Explicit v27 opt-in. An old arbitrary decision string must keep the
 	// same fingerprint and rejection when replayed from a v8 log.
 	ReleaseOnWait bool `json:",omitempty"`
+	// v34. Mutually exclusive with release. Keep resources across attempts.
+	ReserveOnWait bool `json:",omitempty"`
 }
 
 type CompleteJobAction struct {
@@ -202,6 +241,10 @@ type ResolveJob struct {
 }
 
 type JobResolution struct {
+	RateOperation                                         string                   `json:",omitempty"`
+	Rate                                                  *ResourceRatePolicy      `json:",omitempty"`
+	MaintenanceOperation                                  string                   `json:",omitempty"`
+	ResourceRevision                                      uint64                   `json:",omitempty"`
 	LifecycleOperation                                    string                   `json:",omitempty"`
 	LifecycleRevision                                     uint64                   `json:",omitempty"`
 	LifecycleExpiresAt                                    time.Time                `json:",omitzero"`
@@ -217,6 +260,8 @@ type JobResolution struct {
 // operations. Exactly one member is set. All identities and timestamps are
 // chosen before proposing to Raft.
 type JobCommand struct {
+	SetRate                      *SetResourceRate                 `json:",omitempty"`
+	OperationHint                *OperationHintJob                `json:",omitempty"`
 	Lifecycle                    *LifecycleJob                    `json:",omitempty"`
 	ExpireLifecycle              *ExpireJobLifecycle              `json:",omitempty"`
 	Control                      *ControlJob                      `json:",omitempty"`
@@ -238,6 +283,7 @@ type JobCommand struct {
 	PutDefinition                *PutJobDefinition                `json:",omitempty"`
 	PutBinding                   *PutJobBinding                   `json:",omitempty"`
 	PutResource                  *PutJobResource                  `json:",omitempty"`
+	SetMaintenance               *SetResourceMaintenance          `json:",omitempty"`
 	Grant                        *PutResourceGrant                `json:",omitempty"`
 	Launch                       *LaunchJob                       `json:",omitempty"`
 	Claim                        *ClaimJob                        `json:",omitempty"`
@@ -404,6 +450,11 @@ func (r *JobResult) clone() *JobResult {
 	out.Definition = cloneJobDefinition(r.Definition)
 	out.Binding = cloneJobBinding(r.Binding)
 	out.Resource = jobCopy(r.Resource)
+	if out.Resource != nil {
+		out.Resource.Allocations = append([]JobResourceAllocation(nil), r.Resource.Allocations...)
+		out.Resource.Maintenance = jobCopy(r.Resource.Maintenance)
+		out.Resource.Rate = jobCopy(r.Resource.Rate)
+	}
 	out.Grant = jobCopy(r.Grant)
 	out.Action = cloneJobAction(r.Action)
 	out.Event = jobCopy(r.Event)
@@ -412,6 +463,10 @@ func (r *JobResult) clone() *JobResult {
 	}
 	out.Run = jobCopy(r.Run)
 	if out.Run != nil {
+		out.Run.Reservation = jobCopy(r.Run.Reservation)
+		if out.Run.Reservation != nil {
+			out.Run.Reservation.Epochs = append([]uint64(nil), r.Run.Reservation.Epochs...)
+		}
 		out.Run.Lifecycle = jobCopy(r.Run.Lifecycle)
 		out.Run.Control = cloneControl(r.Run.Control)
 		out.Run.Dependency = r.Run.Dependency.Clone()

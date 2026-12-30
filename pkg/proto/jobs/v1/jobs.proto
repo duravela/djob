@@ -42,12 +42,22 @@ message Binding {
   string id = 1; uint64 revision = 2; string driver = 3;
   string driver_version = 4; bytes config = 5; repeated string resources = 6;
 }
+// Capacity is 1..64. Channel-linked and duplex resources remain exclusive.
 message ResourceSpec { string id = 1; string duplex = 2; uint32 capacity = 3; string channel_id = 4; }
+// Epoch is the resource high-water mark. For pools, identify each owner or
+// block by its allocation epoch. The flat owner fields remain exclusive-only.
 message Resource {
   ResourceSpec spec = 1; uint64 revision = 2; uint64 epoch = 3; string state = 4;
   string owner_tenant_id = 5; string run_id = 6; string attempt_id = 7;
   string owner_id = 8; uint64 channel_epoch = 9;
   google.protobuf.Timestamp lease_until = 10; google.protobuf.Timestamp last_transition = 11;
+  repeated ResourceAllocation allocations = 12; // Live and blocked, including exclusive.
+  ResourceMaintenance maintenance = 13; // Present while admissions are held.
+  google.protobuf.Timestamp maintenance_changed_at = 14; // Last hold or reopen.
+  ResourceRatePolicy rate = 15; // Absent if no lanes are limited.
+  google.protobuf.Timestamp claim_next_at = 16; // Observed eligibility, never a permit.
+  google.protobuf.Timestamp action_next_at = 17;
+  google.protobuf.Timestamp rate_changed_at = 18; // Last policy set or clear.
 }
 message Grant { string resource_id = 1; uint64 revision = 2; bool allowed = 3; }
 message Run {
@@ -82,6 +92,9 @@ message Resolution {
   string request_id = 1; string tenant_id = 2; string run_id = 3; string resource_id = 4;
   string actor = 5; string reason = 6; uint64 epoch = 7; string status = 8;
   bool quiescent = 9; google.protobuf.Timestamp at = 10;
+  string maintenance_operation = 11; uint64 resource_revision = 12;
+  string rate_operation = 13; // set or clear.
+  ResourceRatePolicy rate = 14;
 }
 // Durations use integer nanoseconds, within Go's signed duration range.
 message Timing {
@@ -197,13 +210,16 @@ message PutGrant { uint64 expected_revision = 1; string resource_id = 2; bool al
 message Launch { string definition_id = 1; uint64 definition_revision = 2; string run_id = 3; }
 message Cancel { string run_id = 1; string reason = 2; }
 message Signal { string run_id = 1; string event_id = 2; string key = 3; bytes data = 4; }
+// Select the blocked allocation epoch. A pool high-water mark alone is insufficient.
 message ResolveResource { string resource_id = 1; uint64 expected_epoch = 2; string reason = 3; bool quiescent = 4; }
 message ResolveRun { string run_id = 1; uint64 expected_step = 2; string status = 3; string reason = 4; bytes result = 5; }
 
 message MutationRequest {
   Command command = 1;
-  string tenant_id = 2; // Omit for a scoped token's tenant; platform operators must specify it.
+  string tenant_id = 2; // Omit for global resource operations. Platform operators specify a tenant for tenant operations.
   oneof operation {
+    SetResourceMaintenance set_maintenance = 25;
+    SetResourceRate set_rate = 26;
     RetireConfiguration retire_configuration = 24;
     RetireTrigger retire_trigger = 23;
     CompactConfigurationReceipts compact_configuration_receipts = 22;
@@ -217,6 +233,10 @@ message MutationRequest {
 }
 // The acknowledgement deliberately contains no job input, binding, or results.
 // Callback-only credentials therefore cannot use signal responses to read jobs.
+// Maintenance returns held or reopened and the new resource revision.
+// Rate changes return rate_set or rate_cleared and the new resource revision.
+// ResolveResource echoes the selected epoch and reports resolved for a pool
+// or held resource. Unheld exclusive recovery retains its available status.
 message MutationResponse {
   string request_id = 1; Reference reference = 2;
   uint64 revision = 3; uint64 step = 4; string status = 5; uint64 epoch = 6;
@@ -237,4 +257,40 @@ message RetireConfiguration { Kind kind = 1; string id = 2; uint64 expected_revi
 message ConfigurationRetirement {
   Kind kind = 1; string id = 2; uint64 revision = 3; google.protobuf.Timestamp retired_at = 4;
   string actor = 5; string reason = 6; uint64 group_max_running = 7;
+}
+
+message ResourceAllocation {
+  uint64 epoch = 1; string state = 2; string owner_tenant_id = 3;
+  string run_id = 4; string attempt_id = 5; string owner_id = 6;
+  uint64 channel_epoch = 7; google.protobuf.Timestamp lease_until = 8;
+  google.protobuf.Timestamp last_transition = 9;
+}
+message ResourceMaintenance {
+  string actor = 1; string reason = 2; google.protobuf.Timestamp at = 3;
+}
+// Platform operators only. Explicit hold=true drains existing owners.
+// Explicit hold=false reopens admission independently of blocked allocations.
+message SetResourceMaintenance {
+  string resource_id = 1; uint64 expected_revision = 2;
+  optional bool hold = 3; // Required on the wire, including for reopen.
+  string reason = 4;
+}
+
+// Each enabled lane allows one permit per interval, up to its burst. Supply
+// a 1 ms..24 h interval in nanoseconds and a burst in 1..10000. Both zero
+// disables the lane. Action permits govern durable I/O authorizations.
+message ResourceRatePolicy {
+  optional int64 claim_interval_ns = 1;
+  optional uint32 claim_burst = 2;
+  optional int64 action_interval_ns = 3;
+  optional uint32 action_burst = 4;
+}
+
+// Platform operator, global resource. Replace the whole policy at the
+// observed revision. Every edit requires all four fields, including zeros
+// for disabled lanes. Set all four to zero to clear the policy.
+message SetResourceRate {
+  string resource_id = 1; uint64 expected_revision = 2;
+  ResourceRatePolicy policy = 3;
+  string reason = 4;
 }

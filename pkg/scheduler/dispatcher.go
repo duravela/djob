@@ -114,6 +114,7 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 	}
 	d.cursor = page.NextCursor
 	opened, submitted := false, 0
+	deferred := make(map[string]bool)
 	var failures []error
 	for _, run := range page.Runs {
 		if err := ctx.Err(); err != nil {
@@ -126,7 +127,7 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 		_, pending := d.pending[run.ID]
 		worker := d.workers[run.ChannelID]
 		d.mu.Unlock()
-		if pending {
+		if pending || deferred[run.ChannelID] {
 			continue
 		}
 		// Discovery scans rotate across pages for fairness. Selection always uses
@@ -140,6 +141,7 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 			continue
 		}
 		run = *first
+		expiring := false
 		if worker == nil {
 			if opened {
 				continue
@@ -152,6 +154,27 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 			if channel.State == db.ChannelBlocked || ((channel.State == db.ChannelOwned || channel.State == db.ChannelDraining) && time.Now().Before(channel.LeaseUntil)) {
 				continue
 			}
+			expiring = channel.State == db.ChannelOwned || channel.State == db.ChannelDraining
+		}
+		// Check both a new acquisition and an idle owner's next claim before
+		// spending this tick's opening or evicting an unrelated worker. An
+		// expired owner still needs the executor's blocking transition.
+		// Acquire and Claim recheck the hold in the replicated transaction.
+		// A legacy claim also spends one claim and one action unit together.
+		if !expiring {
+			resource, err := d.linkedResource(run.ChannelID)
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			now := time.Now()
+			if resource != nil && (resource.Maintenance != nil || now.Before(resource.MaintenanceChangedAt) ||
+				now.Before(resource.ClaimNextAt) || now.Before(resource.ActionNextAt)) {
+				deferred[run.ChannelID] = true
+				continue
+			}
+		}
+		if worker == nil {
 			d.mu.Lock()
 			full := len(d.workers) >= d.cfg.MaxChannels
 			d.mu.Unlock()
@@ -206,13 +229,30 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 	return submitted, errors.Join(failures...)
 }
 
-func (d *Dispatcher) yieldSharedIdle(ctx context.Context) error {
+// Legacy-only embeddings may not expose a job catalog. A resource with the
+// same name but no channel link does not govern this gateway.
+func (d *Dispatcher) linkedResource(id string) (*db.JobResource, error) {
 	catalog, ok := d.backend.(interface {
 		GetJobResource(string) (*db.JobResource, error)
 	})
 	if !ok {
-		return nil
+		return nil, nil
 	}
+	resource, err := catalog.GetJobResource(id)
+	if err != nil {
+		var rejection *db.CommandRejection
+		if errors.As(err, &rejection) && rejection.Code == "not_found" {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if resource.Spec.ChannelID != id {
+		return nil, nil
+	}
+	return resource, nil
+}
+
+func (d *Dispatcher) yieldSharedIdle(ctx context.Context) error {
 	d.mu.Lock()
 	var candidates []string
 	for id, worker := range d.workers {
@@ -222,15 +262,11 @@ func (d *Dispatcher) yieldSharedIdle(ctx context.Context) error {
 	}
 	d.mu.Unlock()
 	for _, id := range candidates {
-		resource, err := catalog.GetJobResource(id)
+		resource, err := d.linkedResource(id)
 		if err != nil {
-			var rejection *db.CommandRejection
-			if errors.As(err, &rejection) && rejection.Code == "not_found" {
-				continue
-			}
 			return err
 		}
-		if resource.Spec.ChannelID != id {
+		if resource == nil {
 			continue
 		}
 		d.mu.Lock()

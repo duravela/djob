@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -94,24 +95,44 @@ func claimJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ClaimJob, r *JobR
 	if tx.Bucket(jobAttemptsBucket).Get([]byte(jobKey(c.TenantID, c.RunID, c.AttemptID))) != nil {
 		return reject("stale_attempt", "attempt identity has already been used")
 	}
-	if err := checkJobGrants(tx, c.TenantID, run.Resources); err != nil {
+	if err := checkRunResources(tx, run, run.Resources); err != nil {
 		return err
+	}
+	reserving := reservesPool(run)
+	if reserving && run.Lifecycle == nil {
+		return reject("invalid", "worker-free reservations require a governed job")
+	}
+	if run.Reservation != nil && (!reserving || len(run.Reservation.Epochs) != len(run.Resources)) {
+		return reject("stale_owner", "reservation does not match the run")
+	}
+	if reserving && run.Reservation == nil {
+		if run.ActionCount != 0 {
+			return reject("effect_uncertain", "cannot replace an operation's missing reservation")
+		}
+		run.Reservation = &JobReservation{Epochs: make([]uint64, len(run.Resources))}
 	}
 	if err := changeJobQuotas(tx, s, run, true); err != nil {
 		return err
 	}
-	for _, id := range run.Resources {
+	for pos, id := range run.Resources {
 		resource, err := readRecord[JobResource](tx, jobResourcesBucket, id)
 		if err != nil {
 			return err
 		}
-		if resource.State != ResourceAvailable {
+		if before.Reservation != nil {
+			if err := attachReservation(resource, run, c, at); err != nil {
+				return err
+			}
+			s.put(jobResourcesBucket, id, resource)
+			continue
+		}
+		if !resource.hasCapacity() {
 			return reject("resource_busy", "a required resource is owned or blocked")
 		}
 		if resource.Epoch == math.MaxUint64 {
 			return reject("invalid", "resource epoch exhausted")
 		}
-		if at.Before(resource.LastTransition) {
+		if at.Before(resource.LastTransition) || at.Before(resource.MaintenanceChangedAt) {
 			return reject("stale_time", "claim predates a resource transition")
 		}
 		if resource.Spec.ChannelID != "" {
@@ -133,9 +154,18 @@ func claimJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ClaimJob, r *JobR
 			resource.ChannelEpoch = channel.Epoch
 			s.put(channelsBucket, channel.ID, channel)
 		}
+		if err := resource.takeRate(lifecycleTime(cmd), false); err != nil {
+			return err
+		}
 		resource.Epoch++
-		resource.State, resource.TenantID, resource.RunID, resource.AttemptID, resource.OwnerID = ResourceOwned, c.TenantID, c.RunID, c.AttemptID, c.OwnerID
-		resource.LeaseUntil, resource.LastTransition = c.LeaseUntil, at
+		if reserving {
+			run.Reservation.Epochs[pos] = resource.Epoch
+		}
+		resource.setReservations(append(resource.reservations(), JobResourceAllocation{
+			Epoch: resource.Epoch, State: ResourceOwned, TenantID: c.TenantID, RunID: c.RunID,
+			AttemptID: c.AttemptID, OwnerID: c.OwnerID, ChannelEpoch: resource.ChannelEpoch,
+			LeaseUntil: c.LeaseUntil, LastTransition: at,
+		}), at)
 		s.put(jobResourcesBucket, id, resource)
 	}
 	run.OwnerID, run.AttemptID, run.LastAttemptID, run.LeaseUntil = c.OwnerID, c.AttemptID, c.AttemptID, c.LeaseUntil
@@ -163,7 +193,7 @@ func ownedJob(tx *bbolt.Tx, owner JobOwner, at time.Time) (*JobRun, error) {
 		return nil, reject("lease_expired", "job lease expired")
 	}
 	for _, id := range run.Resources {
-		resource, err := ownedJobResource(tx, run, id, at, false)
+		resource, _, err := ownedJobResource(tx, run, id, at, false)
 		if err != nil {
 			return nil, err
 		}
@@ -180,21 +210,26 @@ func ownedJob(tx *bbolt.Tx, owner JobOwner, at time.Time) (*JobRun, error) {
 	return run, nil
 }
 
-func ownedJobResource(tx *bbolt.Tx, run *JobRun, id string, at time.Time, expired bool) (*JobResource, error) {
+func ownedJobResource(tx *bbolt.Tx, run *JobRun, id string, at time.Time, expired bool) (*JobResource, int, error) {
 	resource, err := readRecord[JobResource](tx, jobResourcesBucket, id)
 	if err != nil {
-		return nil, err
+		return nil, -1, err
 	}
-	if resource.TenantID != run.TenantID || resource.RunID != run.ID || resource.AttemptID != run.AttemptID || resource.OwnerID != run.OwnerID || (resource.State != ResourceOwned && !(expired && resource.State == ResourceBlocked)) {
-		return nil, reject("stale_owner", "resource allocation changed")
+	slots := resource.reservations()
+	i := reservationIndex(slots, run)
+	if i < 0 || (slots[i].State != ResourceOwned && !(expired && slots[i].State == ResourceBlocked)) {
+		return nil, -1, reject("stale_owner", "resource allocation changed")
 	}
-	if at.Before(resource.LastTransition) {
-		return nil, reject("stale_time", "command predates a resource transition")
+	if run.Reservation != nil && (!logicalPool(resource) || slots[i].Epoch == 0 || reservationEpoch(run, id) != slots[i].Epoch) {
+		return nil, -1, reject("stale_owner", "reserved epoch changed")
 	}
-	if !expired && !at.Before(resource.LeaseUntil) {
-		return nil, reject("lease_expired", "resource lease expired")
+	if at.Before(slots[i].LastTransition) {
+		return nil, -1, reject("stale_time", "command predates a resource transition")
 	}
-	return resource, nil
+	if !expired && !at.Before(slots[i].LeaseUntil) {
+		return nil, -1, reject("lease_expired", "resource lease expired")
+	}
+	return resource, i, nil
 }
 
 func renewJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c RenewJob, r *JobResult) error {
@@ -207,11 +242,13 @@ func renewJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c RenewJob, r *JobResul
 	}
 	before := *run
 	for _, id := range run.Resources {
-		resource, err := readRecord[JobResource](tx, jobResourcesBucket, id)
+		resource, i, err := ownedJobResource(tx, run, id, at, false)
 		if err != nil {
 			return err
 		}
-		resource.LeaseUntil, resource.LastTransition = c.LeaseUntil, at
+		slots := resource.reservations()
+		slots[i].LeaseUntil, slots[i].LastTransition = c.LeaseUntil, at
+		resource.setReservations(slots, at)
 		s.put(jobResourcesBucket, id, resource)
 		if resource.Spec.ChannelID != "" {
 			channel, err := readRecord[CommunicationChannel](tx, channelsBucket, resource.Spec.ChannelID)
@@ -313,12 +350,22 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c AdvanceJob, r *
 	if c.ReleaseOnWait && c.Kind != JobWait {
 		return reject("invalid", "release applies only to wait decisions")
 	}
+	if c.ReserveOnWait && (c.Kind != JobWait || c.ReleaseOnWait || run.Reservation == nil) {
+		return reject("invalid", "reservation waits require the pinned reservation mode")
+	}
+	if c.ReserveOnWait && !c.Quiescent {
+		return reject("not_quiescent", "reservation waits require driver quiescence")
+	}
+	if run.Reservation != nil && (c.Kind == JobCheckpoint || c.Kind == JobWait && !c.ReserveOnWait) {
+		return reject("invalid", "cannot discard a reserved operation checkpoint")
+	}
 	if run.Status == JobPaused && !run.CancelRequested && !(c.Kind == JobComplete && c.Status == JobUnknown) {
 		return reject("pause_requested", "a parked attempt cannot advance")
 	}
-	if pausePending(run) && c.Kind != JobComplete && !c.ReleaseOnWait {
+	if pausePending(run) && c.Kind != JobComplete && !c.ReleaseOnWait && !c.ReserveOnWait {
 		return reject("pause_requested", "pause prevents further actions and checkpoints")
 	}
+	var signal *JobEvent
 	if dependencyPending(run) {
 		if err := consumeDependency(run, at, c); err != nil {
 			return err
@@ -332,11 +379,17 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c AdvanceJob, r *
 			return reject("event_conflict", "event does not match this wait or was consumed")
 		}
 		event.ConsumedAt = at
+		signal = event
 		s.put(jobEventsBucket, jobKey(run.TenantID, run.ID, event.ID), event)
 		s.del(jobEventKeysBucket, jobKey(run.TenantID, run.ID, event.Key, event.ID))
 	} else if (run.WaitKey != "" || !run.WakeAt.IsZero()) && !run.CancelRequested && !(c.Kind == JobComplete && c.Status != JobSucceeded) {
 		if run.WakeAt.IsZero() || at.Before(run.WakeAt) {
 			return reject("not_ready", "wait needs a matching event or due timer")
+		}
+	}
+	if run.Reservation != nil && c.Kind == JobDoAction {
+		if err := checkReservationAction(run, c, signal, lifecycleTime(cmd)); err != nil {
+			return err
 		}
 	}
 	run.State, run.PendingAction, run.WaitKey, run.WakeAt = bytes.Clone(c.State), nil, "", time.Time{}
@@ -346,6 +399,9 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c AdvanceJob, r *
 	case JobDoAction:
 		if !validIdentity(c.Operation) || run.Binding == nil || run.ActionCount == math.MaxUint64 {
 			return reject("invalid", "action requires a semantic operation and a driver binding")
+		}
+		if err := chargeActionRates(tx, s, run, lifecycleTime(cmd)); err != nil {
+			return err
 		}
 		run.ActionCount++
 		action := &JobAction{TenantID: run.TenantID, RunID: run.ID, Sequence: run.ActionCount, AttemptID: run.AttemptID, Operation: c.Operation, Input: bytes.Clone(c.Input), Status: EffectAuthorized, AuthorizedAt: at}
@@ -366,11 +422,16 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c AdvanceJob, r *
 			if !c.Quiescent {
 				return reject("not_quiescent", "releasing a wait requires driver quiescence")
 			}
-			if err := releaseJobResources(tx, s, &before, at, true, false); err != nil {
+			if err := releaseJobResources(tx, s, &before, at, true, false, JobWaiting); err != nil {
 				return err
 			}
 		}
-		if len(run.Resources) == 0 || c.ReleaseOnWait {
+		if c.ReserveOnWait {
+			if err := detachReservation(tx, s, &before, run, at, c.WakeAt); err != nil {
+				return err
+			}
+		}
+		if len(run.Resources) == 0 || c.ReleaseOnWait || c.ReserveOnWait {
 			if err := endJobAttempt(tx, s, run, at, JobWaiting); err != nil {
 				return err
 			}
@@ -416,9 +477,14 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c AdvanceJob, r *
 		if !c.Quiescent {
 			run.Status = JobUnknown
 		}
-		if err := releaseJobResources(tx, s, &before, at, c.Quiescent, false); err != nil {
+		if before.Reservation != nil && run.Status != JobUnknown && !reservationSettled(&before, c) &&
+			!(run.CancelRequested && run.Status == JobCancelled) {
+			return reject("effect_uncertain", "reservation release needs a confirmed operation outcome")
+		}
+		if err := releaseJobResources(tx, s, &before, at, c.Quiescent, false, run.Status); err != nil {
 			return err
 		}
+		run.Reservation = nil
 		if err := endJobAttempt(tx, s, run, at, run.Status); err != nil {
 			return err
 		}
@@ -448,6 +514,7 @@ func completeJobAction(tx *bbolt.Tx, s *jobChanges, at time.Time, c CompleteJobA
 	action := *run.PendingAction
 	action.Status, action.Result, action.Error, action.FinishedAt = c.Status, bytes.Clone(c.Result), c.Error, at
 	action.SessionLost = c.SessionLost
+	recordReservationSubmit(run, action)
 	run.PendingAction, run.LastTransition = &action, at
 	s.put(jobActionsBucket, jobActionKey(run.TenantID, run.ID, c.Sequence), &action)
 	saveJobRun(s, &before, run)
@@ -469,9 +536,9 @@ func endJobAttempt(tx *bbolt.Tx, s *jobChanges, run *JobRun, at time.Time, statu
 	return nil
 }
 
-func releaseJobResources(tx *bbolt.Tx, s *jobChanges, run *JobRun, at time.Time, quiescent, expired bool) error {
+func releaseJobResources(tx *bbolt.Tx, s *jobChanges, run *JobRun, at time.Time, quiescent, expired bool, status JobStatus) error {
 	for _, id := range run.Resources {
-		resource, err := ownedJobResource(tx, run, id, at, expired)
+		resource, i, err := ownedJobResource(tx, run, id, at, expired)
 		if err != nil {
 			return err
 		}
@@ -500,31 +567,39 @@ func releaseJobResources(tx *bbolt.Tx, s *jobChanges, run *JobRun, at time.Time,
 				s.put(channelsBucket, channel.ID, channel)
 			}
 		}
-		if quiescent {
-			resource.State, resource.TenantID, resource.RunID, resource.AttemptID, resource.OwnerID, resource.LeaseUntil = ResourceAvailable, "", "", "", "", time.Time{}
-		} else {
-			resource.State = ResourceBlocked
-		}
-		resource.LastTransition = at
+		// Local cleanup or cancellation after an action cannot establish
+		// that a provider stopped consuming a pooled unit. A handler can
+		// separately report a confirmed cancellation without local intent.
+		// Preserve the established exclusive-resource release contract.
+		uncertain := status == JobUnknown || run.CancelRequested && run.ActionCount > 0
+		release := quiescent && (resource.Spec.Capacity == 1 && run.Reservation == nil || !uncertain)
+		resource.finishReservation(i, at, release)
 		s.put(jobResourcesBucket, id, resource)
 	}
 	return nil
 }
 
 func signalJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c SignalJob, r *JobResult) error {
-	return deliverJobEvent(tx, s, at, c, r, false)
+	return deliverJobEvent(tx, s, at, c, r, nil)
 }
 
-func deliverJobEvent(tx *bbolt.Tx, s *jobChanges, at time.Time, c SignalJob, r *JobResult, controlled bool) error {
+// A controller or callback supplies the run it authorized in this transaction.
+// Ordinary signal senders must pass the unmanaged-run check here.
+func deliverJobEvent(tx *bbolt.Tx, s *jobChanges, at time.Time, c SignalJob, r *JobResult, run *JobRun) error {
 	if !validIdentity(c.EventID) || !validIdentity(c.Key) || len(c.Data) > 1<<20 {
 		return reject("invalid", "event identity, correlation key and data of at most 1 MiB are required")
 	}
-	run, err := readRecord[JobRun](tx, jobRunsBucket, jobKey(c.TenantID, c.RunID))
-	if err != nil {
-		return err
-	}
-	if !controlled && managedJob(run) {
-		return reject("resource_denied", "use the current controller and revision")
+	if run == nil {
+		var err error
+		run, err = readRecord[JobRun](tx, jobRunsBucket, jobKey(c.TenantID, c.RunID))
+		if err != nil {
+			return err
+		}
+		if managedJob(run) {
+			return reject("resource_denied", "use the current controller and revision")
+		}
+	} else if run.TenantID != c.TenantID || run.ID != c.RunID {
+		return reject("resource_denied", "event is outside the authorized run")
 	}
 	key := jobKey(c.TenantID, c.RunID, c.EventID)
 	if tx.Bucket(jobEventsBucket).Get([]byte(key)) != nil {
@@ -623,9 +698,10 @@ func expireJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ExpireJob, r *Jo
 	before := *run
 	stopIfElapsed(run, cmd)
 	unsafe := (run.Lifecycle != nil && run.Lifecycle.Stopped && run.ActionCount > 0) || len(run.Resources) != 0 || actionBlocksContinuation(run.PendingAction)
-	if err := releaseJobResources(tx, s, run, at, false, true); err != nil {
+	if err := releaseJobResources(tx, s, run, at, false, true, JobUnknown); err != nil {
 		return err
 	}
+	run.Reservation = nil
 	if run.PendingAction != nil && run.PendingAction.Status == EffectAuthorized {
 		action := *run.PendingAction
 		action.Status, action.FinishedAt, action.Error = EffectUnknown, at, "owner expired before a durable result"
@@ -662,10 +738,14 @@ func resolveJobResource(tx *bbolt.Tx, s *jobChanges, command StateCommand, c Res
 	if err != nil {
 		return err
 	}
-	if resource.State != ResourceBlocked || resource.Epoch != c.Epoch {
+	slots := resource.reservations()
+	i := slices.IndexFunc(slots, func(a JobResourceAllocation) bool {
+		return a.State == ResourceBlocked && a.Epoch == c.Epoch
+	})
+	if i < 0 {
 		return reject("stale_owner", "blocked resource epoch changed")
 	}
-	if command.At.Before(resource.LastTransition) {
+	if command.At.Before(slots[i].LastTransition) {
 		return reject("stale_time", "resolution predates the blocked resource")
 	}
 	if resource.Spec.ChannelID != "" {
@@ -689,11 +769,11 @@ func resolveJobResource(tx *bbolt.Tx, s *jobChanges, command StateCommand, c Res
 		// A higher epoch proves that legacy recovery already authorized a new
 		// owner. Resolve only our abandoned allocation, preserving that owner.
 	}
-	audit := &JobResolution{RequestID: command.RequestID, TenantID: resource.TenantID, RunID: resource.RunID, ResourceID: c.ResourceID, Epoch: c.Epoch, Actor: c.Actor, Reason: c.Reason, Quiescent: true, At: command.At}
+	audit := &JobResolution{RequestID: command.RequestID, TenantID: slots[i].TenantID, RunID: slots[i].RunID, ResourceID: c.ResourceID, Epoch: c.Epoch, Actor: c.Actor, Reason: c.Reason, Quiescent: true, At: command.At}
 	s.put(jobResolutionsBucket, command.RequestID, audit)
-	resource.State, resource.TenantID, resource.RunID, resource.AttemptID, resource.OwnerID, resource.LeaseUntil, resource.LastTransition = ResourceAvailable, "", "", "", "", time.Time{}, command.At
+	resource.finishReservation(i, command.At, true)
 	s.put(jobResourcesBucket, resource.Spec.ID, resource)
-	r.Resource = resource
+	r.Resource = resource.Receipt()
 	return nil
 }
 

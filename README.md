@@ -55,6 +55,8 @@ flowchart TD
 
 The [controllers](cmd/djob) schedule runs, select eligible worker releases and record state changes. Raft orders those changes. Each member applies the committed commands to its own bbolt database. The [management console](cmd/djob-console) lets an operator inspect the cluster and workers.
 
+Open [Run diagnostics](internal/console/RUN_DIAGNOSTICS.md) to see why a job is waiting, which clock will stop it and whether a shared resource is occupied. Inspect tenant capacity, review a grant change or follow an unresolved outcome into recovery. Each [diagnostic read](pkg/server/JOB_DIAGNOSTICS.md) uses one bounded snapshot of a replica.
+
 An [independent worker](cmd/djob-worker) connects to a controller. Its **handler** decides what to do next from the recorded state and any event it received. Its **driver** performs the external operation. That separation lets me change how a meter is reached without rewriting the rule for evaluating a reading.
 
 The [example worker](examples/company-worker/README.md) shows this in a few files. The handler asks for a measurement and compares the returned value, `42`, with a maximum of `100`. The meter integration knows how to read the register over Modbus TCP or RTU. The controller needs neither the company’s handler code nor its meter driver.
@@ -79,17 +81,31 @@ The [integration test](pkg/server/job_conversation_test.go) uses the authenticat
 go test -race -count=1 -v ./pkg/server ./pkg/jobs -run '^TestConversation'
 ```
 
+## Share capacity and drain a service
+
+Two gateways can each require exclusive access while sharing an upstream service with two sessions. Give each binding its own gateway and the same [two-slot pool](pkg/server/RESOURCE_CAPACITY.md). The engine claims the complete set atomically. An uncertain session keeps its unit until an operator verifies that the session stopped.
+
+Place a maintenance hold to stop new claims and let current owners drain. Reopening leaves every outstanding block in place. The [cluster test](test/integration/cli/resource_capacity_test.go) exercises this sequence through leader failure and restart.
+
 ## Leave a job running and come back to it
 
 A [persistent handle](sdk/go/conversation/README.md#reconnect-to-any-provisioned-job) identifies a run by tenant and ID. A caller can disconnect, inspect action and event history, request a pause, or wait for the final outcome from another process. A worker can also suspend a parent until another job finishes. The caller decides what to do next. Only a committed authorization lets a driver perform an action.
 
 For example, a service submits an export and receives HTTP 202. The [operation handler](sdk/go/handlers/OPERATIONS.md) records the provider ID. Hours later a callback wakes the job and the driver checks the actual result. A job that protects a selected device keeps its reservation by default. A handler that can safely start a new session can explicitly quiesce and release at a wait.
 
+When an export consumes a provider slot between calls, enable [worker-independent reservations](sdk/go/handlers/OPERATIONS.md#worker-independent-reservations) on a governed `operation/1` job. The worker can exit after closing its driver. A [replacement worker](pkg/server/remote_worker_reservation_test.go) reconciles the original operation under the same logical allocation. The hold clock keeps running. Physical channels retain their existing session rules.
+
+Use [resumable waiting](sdk/go/conversation/README.md#resumable-waiting) to save a cursor, disconnect and check for changes on another controller. Each wait lasts at most five seconds and leaves the job's deadlines intact. For a controlled operation, [delegate a callback](sdk/go/handlers/OPERATIONS.md#delegating-an-operation-hint) to a tenant adapter with the dedicated `operation_hint` role after the provider confirms submission. The adapter can request a status check for that operation. Only the driver can establish its result.
+
+The [three-controller test](pkg/server/job_offline_test.go) disconnects the caller, stops the leader and puts a second tenant on the released resource. Duplicate notifications lead to one reconciliation after the resource becomes available. The returning caller reads the result using its saved cursor.
+
 [Interactive jobs](sdk/go/conversation/INTERACTIONS.md) have a [bounded lifecycle](sdk/go/conversation/LIFECYCLES.md). By default a new run gets 24 hours, with earlier stops after six hours without progress, one hour paused or 30 minutes continuously holding a resource. A worker heartbeat extends none of these clocks. Operators can [inspect, extend eligible grants and revoke work](sdk/go/conversation/LIFECYCLE_API.md). [API admission limits](pkg/server/INGRESS.md) reserve capacity for cancellation and recovery.
 
 Use [AwaitResult](sdk/go/conversation/README.md#large-terminal-results) for large terminal payloads. The SDK exposes temporary [retry hints](sdk/go/conversation/README.md#handling-http-429) without retrying mutations. The dispatcher skips occupied devices and the engine [records why a grant expired](sdk/go/conversation/LIFECYCLES.md#expiry-diagnostics). Full receipts remain available after primary cleanup unless an operator explicitly compacts them or enables [automatic receipt retention](pkg/scheduler/RECEIPT_RETENTION.md).
 
-**Upgrade all controllers before resuming job traffic.** Run mutations, scheduled launches, worker transitions and purges can activate Raft command version 30 and database format 23. Upgrade independent workers as well to enforce operation deadlines through driver setup. Ungoverned runs remain outside lifecycle accounting until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
+Set [durable resource rates](pkg/server/RESOURCE_RATES.md) to limit new claims and action authorizations independently across tenants. Each admission spends credit atomically on every required resource. Limits survive restarts and leader changes.
+
+**Upgrade all controllers before resuming job traffic.** Run commands can activate database format 24 (v31). A capacity request above one or a maintenance command can activate format 25 (v32), even on rejection. Rate changes can activate format 26 (v33) on the same terms. A reservation definition or wait can activate format 27 (v34). Upgrade independent workers to recognize the new mode and enforce operation deadlines through driver setup. Ungoverned runs remain outside lifecycle accounting until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
 
 ## What survives a failure
 

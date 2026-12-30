@@ -263,7 +263,8 @@ func scanBucket(b *bbolt.Bucket, jobs *[]Job, count int) {
 }
 
 type ApplyCommandResult struct {
-	JobErrors             map[string]error // Errors per job
+	JobChanges            []JobObservationKey // Only newly committed run writes.
+	JobErrors             map[string]error    // Errors per job
 	StateResults          []StateResult
 	ConsoleSessionResults []ConsoleSessionResult
 	Error                 error // General error not tied to specific jobs

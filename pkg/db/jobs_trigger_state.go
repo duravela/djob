@@ -100,7 +100,7 @@ func putJobTrigger(tx *bbolt.Tx, s *jobChanges, at time.Time, c PutJobTrigger, r
 	if err := jobRevision(tx, jobTriggersBucket, key, c.ExpectedRevision, func() (uint64, error) { return before.Revision, nil }); err != nil {
 		return err
 	}
-	template, err := resolveJobTemplate(tx, d.TenantID, d.DefinitionID, d.DefinitionRevision)
+	template, err := resolveJobTemplate(tx, d.TenantID, d.DefinitionID, d.DefinitionRevision, at)
 	if err != nil {
 		return err
 	}
@@ -170,7 +170,7 @@ func materializeJobs(tx *bbolt.Tx, s *jobChanges, at time.Time, c MaterializeJob
 		if err := checkWorkerRouting(tx, c.TenantID, trigger.Template.Definition); err != nil {
 			return err
 		}
-		if err := checkJobGrants(tx, c.TenantID, trigger.Template.Resources); err != nil {
+		if err := trigger.Template.checkResources(tx, c.TenantID, at); err != nil {
 			return err
 		}
 		all, own, err := scheduledPendingCounts(tx, c.TenantID, trigger.ID)
@@ -264,7 +264,7 @@ func (q *DB) JobTriggerCapacity(tenant, id string) (capacity int, err error) {
 			}
 			return err
 		}
-		if err := checkJobGrants(tx, tenant, trigger.Template.Resources); err != nil {
+		if err := trigger.Template.checkResources(tx, tenant, trigger.LastTransition); err != nil {
 			return err
 		}
 		all, own, err := scheduledPendingCounts(tx, tenant, id)

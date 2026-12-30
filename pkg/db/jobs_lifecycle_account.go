@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"time"
@@ -15,13 +16,13 @@ import (
 func (j *JobCommand) RecoveryWork() bool {
 	if j.Control != nil {
 		v := j.Control.Change
-		return (v.Cancel != nil || v.OperatorCancel != nil) && controlOperationCount(v) == 1
+		return (v.Cancel != nil || v.OperatorCancel != nil || v.RevokeCallback) && controlOperationCount(v) == 1
 	}
 	if j.Lifecycle != nil {
 		v := j.Lifecycle.Change
 		return v.Revoke && !v.Adopt && v.Extend == 0 && v.Policy == nil
 	}
-	return j.ExpireLifecycle != nil ||
+	return j.SetMaintenance != nil && j.SetMaintenance.Hold || j.ExpireLifecycle != nil ||
 		j.Cancel != nil || j.CompleteAction != nil || j.Expire != nil || j.Park != nil || j.Yield != nil ||
 		j.Resolve != nil || j.ResolveResource != nil || j.Purge != nil || j.CompactReceipts != nil ||
 		j.CompactConfigurationReceipts != nil || j.Advance != nil && j.Advance.Kind == JobComplete
@@ -74,7 +75,11 @@ func lifecycleProgress(j *JobCommand, old, run *JobRun) bool {
 
 // This is the same full run envelope used by lifecycleCharge on claim.
 func claimCharge(run *JobRun) uint64 {
-	return 8192 + jobReceiptPayloadBytes(&JobResult{Run: run})
+	n := 8192 + jobReceiptPayloadBytes(&JobResult{Run: run})
+	if run.Reservation == nil && reservesPool(run) {
+		n += uint64(len(run.Resources) * 8)
+	}
+	return n
 }
 
 // At exact capacity the claim would immediately lose execution permission.
@@ -117,7 +122,7 @@ func updateDeadlines(l *djob.JobLifecycle, run *JobRun, now time.Time, recovery 
 	} else {
 		l.PausedAt = time.Time{}
 	}
-	if run.OwnerID != "" && len(run.Resources) > 0 {
+	if (run.OwnerID != "" || run.Reservation != nil) && len(run.Resources) > 0 {
 		if l.HeldAt.IsZero() {
 			l.HeldAt = now
 		}
@@ -212,6 +217,8 @@ func lifecycleCounts(run *JobRun) djob.JobLifecycleUsage {
 	}
 	if run.OwnerID != "" {
 		u.Running = 1
+	}
+	if run.OwnerID != "" || run.Reservation != nil {
 		u.HeldResources = uint64(len(run.Resources))
 	}
 	if !run.Status.Terminal() && (pausePending(run) || run.Status == JobPaused) {
@@ -269,7 +276,7 @@ func accountLifecycles(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, r *JobResu
 	coordinated := format >= jobCoordinationFormat
 	var expiries expiryCounts
 	if cmd.Job.ResolveResource != nil {
-		return settleBlockedLifecycle(tx, s, cmd.Job.ResolveResource.ResourceID)
+		return settleBlockedLifecycle(tx, s, r.Resource.blockedLifecycleKey(cmd.Job.ResolveResource.Epoch))
 	}
 	if r.ReceiptCompaction != nil && r.ReceiptCompaction.Complete {
 		return releaseRetainedLifecycle(tx, s, r.ReceiptCompaction)
@@ -469,16 +476,23 @@ func accountLifecycles(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, r *JobResu
 	if usage == nil {
 		return nil
 	}
-	// An abandoned resource still excludes every tenant. Keep charging its
-	// holder until the separate epoch-checked physical recovery transition.
-	if r.Run != nil && r.Run.Lifecycle != nil {
+	// Only the finishing run's abandoned units remain charged. Other
+	// blocked units in the same pool already have independent charges.
+	if run := r.Run; run != nil && run.Lifecycle != nil && run.OwnerID == "" {
 		for _, w := range *s {
-			if bytes.Equal(w.bucket, jobResourcesBucket) && !w.remove && w.value.(*JobResource).State == ResourceBlocked {
+			if !bytes.Equal(w.bucket, jobResourcesBucket) || w.remove {
+				continue
+			}
+			resource := w.value.(*JobResource)
+			for _, a := range resource.reservations() {
+				if a.State != ResourceBlocked || a.TenantID != run.TenantID || a.RunID != run.ID || a.AttemptID != run.LastAttemptID {
+					continue
+				}
 				if usage.HeldResources == math.MaxUint64 {
 					return fmt.Errorf("blocked reservation counter overflow")
 				}
 				usage.HeldResources++
-				s.index(jobLifecycleBlockedBucket, w.key, []byte(usage.TenantID))
+				s.index(jobLifecycleBlockedBucket, resource.blockedLifecycleKey(a.Epoch), []byte(usage.TenantID))
 			}
 		}
 	}
@@ -494,6 +508,16 @@ func jobTenant(old, run *JobRun) string {
 		return run.TenantID
 	}
 	return old.TenantID
+}
+
+// Keep legacy charges addressable by ID. A valid UTF-8 resource ID
+// cannot start with 0xff. The fixed-width epoch also leaves IDs containing
+// NULs or other separators unambiguous. Resizing requires an empty resource.
+func (r *JobResource) blockedLifecycleKey(epoch uint64) string {
+	if r.Spec.Capacity == 1 {
+		return r.Spec.ID
+	}
+	return string(binary.BigEndian.AppendUint64([]byte{0xff}, epoch)) + r.Spec.ID
 }
 
 func settleBlockedLifecycle(tx *bbolt.Tx, s *jobChanges, id string) error {

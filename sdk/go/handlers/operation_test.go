@@ -52,7 +52,7 @@ func operationStep(t *testing.T, v *djob.View, want string, status djob.EffectSt
 			t.Fatalf("invalid operation reference %q", d.Input)
 		}
 	}
-	if d.Kind == djob.JobWait || d.Kind == djob.JobWaitRelease {
+	if d.Kind == djob.JobWait || d.Kind == djob.JobWaitRelease || d.Kind == djob.JobWaitReserve {
 		if d.WaitFor != 0 || !d.WakeAt.After(v.Now) {
 			t.Fatalf("expected a future absolute wake time, got %+v", d)
 		}

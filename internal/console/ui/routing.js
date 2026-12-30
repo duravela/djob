@@ -81,9 +81,12 @@ export function mutationTarget(request, tenant = '') {
   const scope = request.tenant_id || tenant;
   if (request.worker_id && request.id && ['put', 'scale', 'restart', 'retire', 'publish', 'retiring', 'resume'].includes(request.action)) return {kind: 'WORKER_DEPLOYMENT', tenant_id: scope, id: request.id};
   if (request.worker_id && ['enroll', 'rotate', 'drain', 'resume', 'revoke'].includes(request.action)) return {kind: 'WORKER_ENROLLMENT', tenant_id: scope, id: request.worker_id};
+  if (request.change && request.run_id) return {kind: 'DIAGNOSTIC', tenant_id: scope, id: request.run_id};
   if (request.purge) return {kind: 'DELETION', tenant_id: scope, id: request.purge.run_id};
   if (request.resolve_run) return {kind: 'RUN', tenant_id: scope, id: request.resolve_run.run_id};
   if (request.resolve_resource) return {kind: 'RESOURCE', tenant_id: '', id: request.resolve_resource.resource_id};
+  if (request.set_maintenance) return {kind: 'RESOURCE', tenant_id: '', id: request.set_maintenance.resource_id};
+  if (request.set_rate) return {kind: 'RESOURCE', tenant_id: '', id: request.set_rate.resource_id};
   if (request.put_limits) return {kind: 'LIMITS', tenant_id: scope};
   if (request.put_configuration_limits) return {kind: 'CONFIGURATION_LIMITS', tenant_id: scope};
   if (request.put_tenant) return {kind: 'TENANT', tenant_id: scope};
