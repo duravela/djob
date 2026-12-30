@@ -40,8 +40,10 @@ const (
 	InteractiveJobCommandVersion             uint32 = 27
 	JobLifecycleCommandVersion               uint32 = 28
 	JobRecoveryCommandVersion                uint32 = 29
-	CurrentCommandVersion                           = JobRecoveryCommandVersion
-	CurrentDatabaseFormat                    byte   = 22 // Durable session stops, expiry causes and receipt retention clocks.
+	JobCoordinationCommandVersion            uint32 = 30
+	CurrentCommandVersion                           = JobCoordinationCommandVersion
+	jobCoordinationFormat                    byte   = 23 // Controller-timed resume and isolated lifecycle accounting.
+	CurrentDatabaseFormat                           = jobCoordinationFormat
 )
 
 var (

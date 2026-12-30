@@ -52,7 +52,19 @@ func changeJobQuotas(tx *bbolt.Tx, s *jobChanges, run *JobRun, add bool) error {
 	return nil
 }
 
-func claimJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c ClaimJob, r *JobResult) error {
+// An older controller may have marked a paused timer ready based on the
+// caller's clock. A fresh claim must still observe a due timer or a real
+// inbox event before allocating capacity. This read never consumes the event.
+func claimWakeReady(tx *bbolt.Tx, run *JobRun, observed time.Time) (bool, error) {
+	if !observed.Before(run.WakeAt) {
+		return true, nil
+	}
+	event, err := nextJobEvent(tx, run)
+	return event != nil, err
+}
+
+func claimJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ClaimJob, r *JobResult) error {
+	at := cmd.At
 	if !validIdentity(c.TenantID) || !validIdentity(c.RunID) || !validIdentity(c.AttemptID) || !validIdentity(c.OwnerID) || !c.LeaseUntil.After(at) || c.LeaseUntil.Sub(at) > time.Hour {
 		return reject("invalid", "claim requires tenant, run, fresh attempt and owner identities, and a future lease of at most one hour")
 	}
@@ -63,6 +75,15 @@ func claimJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c ClaimJob, r *JobResul
 	before := *run
 	if run.Status != JobReady || run.OwnerID != "" || run.CancelRequested || (run.PendingAction != nil && run.PendingAction.SessionLost) {
 		return reject("not_ready", "job is not ready to claim")
+	}
+	if !run.WakeAt.IsZero() && tx.Bucket(metadataBucket).Get(formatKey)[0] >= jobCoordinationFormat {
+		ready, err := claimWakeReady(tx, run, lifecycleTime(cmd))
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return reject("not_ready", "wait needs a matching event or due timer")
+		}
 	}
 	if at.Before(run.LastTransition) {
 		return reject("stale_time", "claim predates the run's last transition")

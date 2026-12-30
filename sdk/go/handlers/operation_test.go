@@ -61,6 +61,19 @@ func operationStep(t *testing.T, v *djob.View, want string, status djob.EffectSt
 	return d
 }
 
+func TestOperationDeadlineUsesPinnedInput(t *testing.T) {
+	v := operationView(t, OperationInput{Timeout: time.Minute})
+	v.Run.State = []byte(`{"phase":"submit","deadline":"2100-01-01T00:00:00Z"}`)
+	deadline, err := OperationDeadline(v.Run)
+	if err != nil || !deadline.Equal(v.Run.CreatedAt.Add(time.Minute)) {
+		t.Fatalf("unexpected submission deadline %v, error %v", deadline, err)
+	}
+	v.Run.Definition.Input = []byte(`{"timeout_ns":1,"timeout_ns":9999}`)
+	if deadline, err = OperationDeadline(v.Run); err == nil || !deadline.IsZero() {
+		t.Fatalf("accepted ambiguous deadline %v, error %v", deadline, err)
+	}
+}
+
 func TestOperationPollDeadlineAndReconciliation(t *testing.T) {
 	v := operationView(t, OperationInput{Payload: []byte("job"), Timeout: 5 * time.Second, PollInterval: 3 * time.Second})
 	if d := operationStep(t, &v, "submit", djob.EffectSucceeded, pendingReport); string(d.Input) != "job" {

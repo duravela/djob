@@ -18,6 +18,13 @@ const (
 	maxDependencyWalk = 32
 )
 
+func (s *jobChanges) saveDependents(run *JobRun) {
+	*s = append(*s, jobWrite{
+		bucket: jobRunsBucket, key: jobKey(run.TenantID, run.ID),
+		value: run, dependentsOnly: true,
+	})
+}
+
 func dependencyPending(run *JobRun) bool {
 	return run.Dependency != nil && run.Dependency.ConsumedAt.IsZero()
 }
@@ -93,7 +100,7 @@ func linkJobDependency(tx *bbolt.Tx, s *jobChanges, at time.Time, run *JobRun, r
 	child.Dependents = append(child.Dependents, run.ID)
 	if req.DefinitionID == "" {
 		// Linking never moves another run's lease, step, or transition clock.
-		s.put(jobRunsBucket, jobKey(run.TenantID, child.ID), child)
+		s.saveDependents(child)
 	}
 	return nil
 }
@@ -151,7 +158,7 @@ func settleJobDependencies(tx *bbolt.Tx, s *jobChanges) error {
 				return fmt.Errorf("missing reverse job dependency")
 			}
 			child.Dependents = slices.Delete(child.Dependents, i, i+1)
-			s.put(jobRunsBucket, key, child)
+			s.saveDependents(child)
 			run.Dependency = nil
 		}
 		if !knownTerminalJob(run) {

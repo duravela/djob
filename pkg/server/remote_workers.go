@@ -789,6 +789,11 @@ func (d *workerDriver) Execute(ctx context.Context, action djob.Action) djob.Eff
 	if l := run.Lifecycle; l != nil && (l.Stopped || l.Elapsed || !time.Now().Before(l.Deadline)) {
 		return unknown()
 	}
+	// Reading the run, resources and channels can consume the remaining
+	// submit budget. No worker command has been queued at this boundary.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return djob.Effect{Status: djob.EffectFailed, Error: "worker action expired before dispatch"}
+	}
 	publicRun := *run
 	publicRun.Lifecycle = nil
 	publicRun.Control, publicRun.Dependency, publicRun.Dependents, publicRun.ParentID = nil, nil, nil, ""

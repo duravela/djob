@@ -37,7 +37,7 @@ roles and audit lookup. A job writer cannot change its own limits.
 
 ## Default budgets
 
-These are the v28 and v29 [defaults](../lifecycle.go). A platform operator can
+These are the v28 through v30 [defaults](../lifecycle.go). A platform operator can
 replace the complete policy. Individual limits are pinned at launch.
 Tenant ceilings apply to subsequent growth immediately. A lower ceiling
 does not evict an owner or erase a receipt.
@@ -77,12 +77,13 @@ pressure instead defers discovery. Increasing available tenant capacity
 can make that same run eligible again. A rejection receipt keeps its
 original meaning even after a policy change.
 
-Discovery checks all required devices and any associated gateway in one
-read transaction. A resource observed as occupied or blocked is skipped
-without proposing a claim or storing a rejection receipt. A release wakes local and remote dispatch loops through
+Discovery checks tenant grants, all required devices and any associated
+gateway in one read transaction. It skips unavailable resources and
+revoked grants without proposing a claim or storing a rejection receipt.
+A release or restored grant wakes local and remote dispatch loops through
 a shared notification. Polling still works after a missed wake or restart.
-A competing claim can win between discovery and commit. The losing
-dispatcher backs off exponentially, capped at five seconds per hint,
+A competing claim or revocation can win between discovery and commit.
+The losing dispatcher backs off exponentially, capped at five seconds per hint,
 with at most `ScanLimit + MaxConcurrent` remembered identities. A single
 timer wakes the dispatcher after backoff even if a release arrived during
 that delay and the regular polling interval is longer. These are
@@ -95,7 +96,11 @@ The controller stamps a proposal with its own observation time. That
 time travels in the replicated command. Replicas never consult local
 clocks to apply it. Retrying the original immutable request later preserves
 its fingerprint and original response. The client's timestamp still
-participates in existing ordering and admission checks.
+participates in existing ordering and admission checks. Resume uses the
+controller observation for the lease and timer. A claim rechecks a future
+wake before assigning an owner or reserving resources. This also covers
+older runs marked ready too early. Only a matching event can bypass that
+timer, and it remains queued for the worker.
 
 The effective deadline is the earliest of the following applicable times.
 
@@ -198,8 +203,11 @@ History measures logical retained work. An initial run and each full run
 receipt cost 8 KiB apiece plus the payload bytes they carry. The charge
 includes repeated copies of input, configuration, checkpoint, action,
 event, activation, result, error, handover and dependency data. Action
-and inbox records add 1 KiB plus their payload. An indirect dependency
-update adds 1 KiB plus any deposited result or error. See the
+and inbox records add 1 KiB plus their payload. Attaching or detaching a
+reverse link on an existing prerequisite charges the governed parent
+1 KiB per update. It leaves the prerequisite's budget and deadlines
+unchanged. A completion notification charges its recipient 1 KiB plus
+the deposited result or error. See the
 [accounting rules](../../../pkg/db/jobs_lifecycle_account.go) and
 [payload field list](../../../pkg/db/jobs_receipts.go).
 
@@ -222,9 +230,13 @@ would exceed the response budget.
 Full duplicate envelopes and lease renewals normally incur history
 charges. An exact retry returns the prior receipt without another charge.
 A matching delivery under a new request ID can still be acknowledged
-at capacity or after expiry with a small identity-only receipt. Payload
-conflicts still fail. The original delivery receipt remains intact until
-normal compaction.
+at capacity or after expiry with a small identity-only receipt. The engine
+also uses this receipt if a full copy would leave too little run or tenant
+history for the next claim on an unowned active job. It allows for a
+resume while paused and a timer wake while waiting or paused with a timer.
+This check reserves no capacity. Other work can still consume that space.
+Payload conflicts still fail. The original delivery receipt remains intact
+until normal compaction.
 
 These limits govern admission. Previously authorized results, final
 settlement, lease maintenance, cleanup and dependency notification can
@@ -250,10 +262,12 @@ their own admission middleware.
    reconcile live physical sessions before stopping their controllers.
 2. Upgrade every controller and recovery tool before allowing any new
    run transitions. If background services cannot be isolated, perform
-   a coordinated stop and upgrade. The first replicated v29 job command
-   activates database format 22 even on rejection. Ordinary launches,
+   a coordinated stop and upgrade. The first replicated v30 job command
+   activates database format 23 even on rejection. Ordinary launches,
    renewals, purges and scheduled work can activate it. Older binaries must
-   stay off activated data. Worker v1/v2 message schemas are unchanged.
+   stay off activated data. Upgrade independent workers as well for the
+   final deadline check after driver setup. Worker v1/v2 message schemas
+   are unchanged.
 3. Review policies, monitoring and retention before reopening traffic.
    Inspect existing runs for `Legacy`. Old logs replay with their original
    semantics. A legacy run can still wait indefinitely until explicitly
@@ -266,8 +280,12 @@ their own admission middleware.
    resuming execution. Inspect deadlines, grant revisions and charges
    after recovery. Restore refuses a missing activated lifecycle bucket.
 
-Existing v28 log entries replay under their original rules. A v29 retry
-of the same request retains its receipt. A leader checks a bounded page
+Existing v28 and v29 log entries replay under their original rules. A
+retry of the same request retains its receipt. The upgrade does not refund
+old charges, reopen elapsed grants or undo a provider submission. Reconcile
+any unresolved external work before issuing a replacement.
+
+A leader checks a bounded page
 of the ready index per maintenance tick during its initial pass. For a
 stranded v28 run the state machine rechecks the revision, deadline,
 unowned ready state and insufficient pinned budget before stopping it.
@@ -288,7 +306,7 @@ Run the focused checks from the repository root, followed by the full suite.
 ```sh
 go test -race -count=2 ./pkg/db ./pkg/jobs ./pkg/scheduler ./pkg/store \
   ./pkg/server ./pkg/node ./sdk/go/... -run \
-  'Test(Lifecycle|Recovery|SessionLoss|OperationSessionLoss|Dispatch|JobMaintenance|JobLifecycle|TriggerLifecycle|JobIngress|JobHandle|Handle|Await|AutomaticReceiptRetention|ReceiptRetention|ProposalReserve|RaftGenericConversation)'
+  'Test(Coordination|HistoricalJobReplay|InteractiveJobInterleavings|OperationNoFirst|OperationSubmit|RemoteWorkerExpired|IndependentWorkerRechecks|CommittedRelease|Lifecycle|Recovery|SessionLoss|OperationSessionLoss|Dispatch|JobMaintenance|JobLifecycle|TriggerLifecycle|JobIngress|JobHandle|Handle|Await|AutomaticReceiptRetention|ReceiptRetention|ProposalReserve|RaftGenericConversation)'
 ./scripts/test-workspace.sh
 ```
 
@@ -296,4 +314,7 @@ The tests cover deadline ordering, stale revisions, duplicate delivery,
 atomic quota refusal, accounting through purge and compaction, blocked
 resource recovery, loss of a Raft leader during pause, expiry without
 a worker, driver shutdown, callback pacing, authenticated admission and
-operator isolation.
+operator isolation. The [historical replay fixtures](../../../pkg/db/testdata/replay/README.md)
+exercise both full logs and restored snapshots from three earlier writers.
+Seeded interleavings check control, ownership, expiry and recovery after
+each transition.

@@ -87,6 +87,9 @@ type jobWrite struct {
 	value  any
 	raw    []byte
 	remove bool
+	// An existing prerequisite's list of dependents changed. The initiating
+	// parent owns this bookkeeping. No execution state changed on this run.
+	dependentsOnly bool
 }
 type jobChanges []jobWrite
 
@@ -199,22 +202,32 @@ func validateResourceIDs(ids []string) error {
 
 func checkJobGrants(tx *bbolt.Tx, tenant string, ids []string) error {
 	for _, id := range ids {
-		if _, err := readRecord[JobResource](tx, jobResourcesBucket, id); err != nil {
+		if _, err := grantedJobResource(tx, tenant, id); err != nil {
 			return err
-		}
-		key := jobKey(tenant, id)
-		if tx.Bucket(jobGrantsBucket).Get([]byte(key)) == nil {
-			return reject("resource_denied", "tenant has no grant for a required resource")
-		}
-		g, err := readRecord[ResourceGrant](tx, jobGrantsBucket, key)
-		if err != nil {
-			return err
-		}
-		if !g.Allowed {
-			return reject("resource_denied", "tenant's resource grant was revoked")
 		}
 	}
 	return nil
+}
+
+// Discovery and replicated admission use the same grant check. The result
+// describes only this transaction and confers no right to a later claim.
+func grantedJobResource(tx *bbolt.Tx, tenant, id string) (*JobResource, error) {
+	resource, err := readRecord[JobResource](tx, jobResourcesBucket, id)
+	if err != nil {
+		return nil, err
+	}
+	key := jobKey(tenant, id)
+	if tx.Bucket(jobGrantsBucket).Get([]byte(key)) == nil {
+		return nil, reject("resource_denied", "tenant has no grant for a required resource")
+	}
+	g, err := readRecord[ResourceGrant](tx, jobGrantsBucket, key)
+	if err != nil {
+		return nil, err
+	}
+	if !g.Allowed {
+		return nil, reject("resource_denied", "tenant's resource grant was revoked")
+	}
+	return resource, nil
 }
 
 // A gateway's legacy owner record remains the physical authority. While a
@@ -459,7 +472,7 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 	case c.Launch != nil:
 		err = launchJob(tx, &s, command.At, *c.Launch, r)
 	case c.Claim != nil:
-		err = claimJob(tx, &s, command.At, *c.Claim, r)
+		err = claimJob(tx, &s, command, *c.Claim, r)
 	case c.Renew != nil:
 		err = renewJob(tx, &s, command.At, *c.Renew, r)
 	case c.Yield != nil:

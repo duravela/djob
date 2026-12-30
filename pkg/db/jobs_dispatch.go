@@ -3,7 +3,9 @@ package db
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"time"
 
 	"go.etcd.io/bbolt"
 )
@@ -38,6 +40,7 @@ func (q *DB) ListDispatchJobs(after []byte, limit int, skipTenants []string) (Jo
 		skipped[id] = true
 	}
 	page := JobRecordPage{}
+	observed := time.Now() // Discovery hint only. The replicated claim uses its own observation.
 	err := q.db.View(func(tx *bbolt.Tx) error {
 		cursor := tx.Bucket(jobReadyBucket).Cursor()
 		key, value := pageStart(cursor, after)
@@ -71,6 +74,12 @@ func (q *DB) ListDispatchJobs(after []byte, limit int, skipTenants []string) (Jo
 			eligible, err := lifecycleDispatchCapacity(tx, run)
 			if err != nil {
 				return err
+			}
+			if eligible && !run.WakeAt.IsZero() {
+				eligible, err = claimWakeReady(tx, run, observed)
+				if err != nil {
+					return err
+				}
 			}
 			if eligible {
 				eligible, err = dispatchResourcesAvailable(tx, run)
@@ -114,13 +123,17 @@ func lifecycleDispatchCapacity(tx *bbolt.Tx, run *JobRun) (bool, error) {
 		u.Running < p.MaxRunning && (len(run.Resources) == 0 || u.HeldResources < p.MaxHeldResources && uint64(len(run.Resources)) <= p.MaxHeldResources-u.HeldResources), nil
 }
 
-// The ready index includes jobs waiting for a shared device. Skip occupied
+// The ready index includes jobs waiting for a shared device. Check grants,
 // resources and their underlying gateway in this same read transaction.
 // Nothing is reserved here. claimJob repeats every authoritative check.
 func dispatchResourcesAvailable(tx *bbolt.Tx, run *JobRun) (bool, error) {
 	for _, id := range run.Resources {
-		resource, err := readRecord[JobResource](tx, jobResourcesBucket, id)
+		resource, err := grantedJobResource(tx, run.TenantID, id)
 		if err != nil {
+			var rejection *CommandRejection
+			if errors.As(err, &rejection) && rejection.Code == "resource_denied" {
+				return false, nil
+			}
 			return false, err
 		}
 		if resource.State != ResourceAvailable {

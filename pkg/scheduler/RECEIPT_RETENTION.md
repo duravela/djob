@@ -24,7 +24,7 @@ the option at zero and use operator compaction.
 
 The leader pages through outstanding lifecycle charges. Both operator
 purges and policy purges qualify. The final primary cleanup batch must
-carry a trusted v29 controller observation. The interval starts at the
+carry a trusted controller observation from v29 or later. The interval starts at the
 later of that observation and the final batch's command timestamp. An
 old API timestamp cannot shorten the interval. The Store stamps purges
 automatically. Direct log producers must supply the trusted observation.

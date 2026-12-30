@@ -56,7 +56,11 @@ The acceptance of this signal records the request in the inbox. The handler auth
 
 ## Recovery, timers and exclusion
 
-The deadline is the run creation time plus the configured timeout. Queue time, pauses and restarts consume that budget. The due-time service and worker must run for the deadline to be observed. A decision before submission with an elapsed deadline fails without I/O. Once submitted, a worker observing the deadline uses the pinned `cancel_on_timeout` policy and reconciliation. Late signals cannot backdate a cancellation or extend the deadline. Within the grant, a confirmed terminal result still wins. A pending final observation or failed reconciliation leaves the run `unknown`.
+The deadline is the run creation time plus the pinned timeout. Queue time, pauses, restarts, authorization and driver setup all consume that budget. The controller checks the deadline before preparing a driver and again before dispatching `submit`. If it knows submission never started, the run fails without a provider call. The due-time service and worker must run for the deadline to be observed.
+
+The deadline caps the `submit` context and remote worker authority, including heartbeat renewals. Independent Go workers recheck the deadline after opening the driver. Upgrade both controllers and independent workers to enforce these checks throughout dispatch. The v1 and v2 worker messages are unchanged. Drivers must honor context cancellation and report ambiguous delivery as `EffectUnknown`. Expiry alone cannot prove that a provider stopped work or rejected an in-flight submission.
+
+Once acceptance is confirmed, a worker observing the deadline uses the pinned `cancel_on_timeout` policy and reconciliation. These follow-up calls retain their own timeouts, lease and lifecycle limits. Late signals cannot backdate a cancellation or extend the deadline. Within the grant, a confirmed terminal result still wins. A pending final observation or failed reconciliation leaves the run `unknown`.
 
 The handler schedules the earlier of the next poll and the absolute deadline. Driver cleanup consumes part of that interval. If the timer passes during cleanup, the worker commits the earliest valid future wake. A paused run cannot authorize a poll, remote cancellation or reconciliation until resumed. The [engine grant](../conversation/LIFECYCLES.md) remains in force while paused. Its earlier expiry stops further driver actions, including provider cancellation. Set the handler timeout early enough to leave room for provider reconciliation.
 

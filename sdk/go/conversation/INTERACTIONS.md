@@ -150,8 +150,15 @@ A paused run still occupies pending capacity and remains visible to release
 and recovery checks. A retained session occupies a renewing worker. Timers
 continue to age. Incoming signals can queue while paused. Resuming never
 resets a deadline, consumes an event by itself or authorizes another action.
-If the controller clock is ahead, the worker still waits for the original
-timer on its own clock unless a matching event arrives first.
+The controller's replicated observation determines whether the lease is
+still live and the timer is due. A client's timestamp still identifies
+the original request. Sending a future timestamp cannot advance the timer,
+and a stale one cannot revive an expired lease. Claims recheck a future
+wake before allocating resources, including for runs marked ready by an
+older controller. A matching inbox event allows an early wake. Neither
+check consumes the event. If the controller clock is ahead, the worker
+still waits for the original timer on its own clock unless a matching
+event arrives first.
 Worker shutdown, lease expiry and cleanup failure retain the existing
 conservative outcomes.
 
@@ -294,10 +301,12 @@ share the Jobs receipt namespace. Reuse a request ID exclusively for
 one immutable mutation.
 
 Follow the [upgrade and recovery procedure](LIFECYCLES.md#upgrade-and-recovery)
-before resuming traffic. The first v29 run command activates format 22,
+before resuming traffic. The first v30 run command activates format 23,
 including ordinary launches and rejected commands that reach the state
-machine. The v27 control and v28 lifecycle records remain readable. Worker
-protocol versions and the public Jobs protobuf schema are unchanged.
+machine. The v27 control, v28 lifecycle and v29 recovery records remain
+readable. Worker protocol versions and the public Jobs protobuf schema
+are unchanged. Upgrade independent workers to enforce the final
+[submission deadline check](../handlers/OPERATIONS.md#recovery-timers-and-exclusion).
 
 ## Executable checks
 

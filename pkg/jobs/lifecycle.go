@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/duravela/djob/pkg/db"
+	"github.com/duravela/djob/sdk/go/handlers"
 )
 
 // Permission to issue work and permission to record its result have different
@@ -83,19 +84,37 @@ func pollDeferred(run *db.JobRun, d Decision) bool {
 		time.Now().Before(run.Lifecycle.NextPollAt)
 }
 
+// Only the first submission starts external work. Cancel, reconcile and poll
+// retain the existing grant and lease limits. Derive the hard cutoff from
+// the committed definition, never a remote handler's proposed checkpoint.
+func submissionDeadline(run *db.JobRun, operation string) (time.Time, error) {
+	if operation != "submit" || run.Definition.Handler != "operation" || run.Definition.HandlerVersion != "1" {
+		return time.Time{}, nil
+	}
+	deadline, err := handlers.OperationDeadline(*run)
+	if err != nil {
+		return time.Time{}, err
+	}
+	now := time.Now()
+	return now.Add(deadline.Sub(now)), nil
+}
+
 // Pin the action to the grant the FSM confirmed with its authorization. A
 // later renewal of the attempt cannot extend an already dispatched operation
-// past that grant. Both embedded drivers and remote authority checks receive
-// this ceiling. Cleanup and receipt recording continue under the lease.
-func (e *execution) actionContext(run *db.JobRun) (context.Context, context.CancelFunc) {
+// past that grant or its submission deadline. Both embedded drivers and
+// remote authority checks receive this ceiling. Cleanup and receipt recording
+// continue under the lease.
+func (e *execution) actionContext(run *db.JobRun, ceiling time.Time) (context.Context, context.CancelFunc) {
 	now := time.Now()
 	deadline := now.Add(e.w.cfg.OperationTimeout)
-	var grant time.Time
 	if run.Lifecycle != nil {
-		grant = now.Add(run.Lifecycle.Deadline.Sub(now))
-		if grant.Before(deadline) {
-			deadline = grant
+		grant := now.Add(run.Lifecycle.Deadline.Sub(now))
+		if ceiling.IsZero() || grant.Before(ceiling) {
+			ceiling = grant
 		}
+	}
+	if !ceiling.IsZero() && ceiling.Before(deadline) {
+		deadline = ceiling
 	}
 	ctx, cancel := context.WithDeadline(e.work, deadline)
 	ctx = context.WithValue(ctx, actionAuthorityKey{}, func() (time.Time, bool) {
@@ -104,8 +123,8 @@ func (e *execution) actionContext(run *db.JobRun) (context.Context, context.Canc
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if !grant.IsZero() && grant.Before(e.deadline) {
-			return grant, time.Now().Before(grant)
+		if !ceiling.IsZero() && ceiling.Before(e.deadline) {
+			return ceiling, time.Now().Before(ceiling)
 		}
 		return e.deadline, true
 	})

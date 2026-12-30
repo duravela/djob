@@ -24,8 +24,8 @@ type Worker struct {
 
 type actionAuthorityKey struct{}
 
-// ActionAuthorityDeadline exposes the earlier of the verified local lease and
-// the grant associated with this action.
+// ActionAuthorityDeadline exposes the earliest applicable lease, lifecycle
+// grant and operation submission deadline associated with this action.
 // Remote adapters use it to bound/renew a worker's permission; it is not a claim
 // token and cannot create or extend durable ownership.
 func ActionAuthorityDeadline(ctx context.Context) (time.Time, bool) {
@@ -572,10 +572,15 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 		effect := Effect{Status: db.EffectFailed}
 		var driverDuration time.Duration
 		var driverInvoked bool
+		submitBy, submitErr := submissionDeadline(run, action.Operation)
 		if lifecycleDue(run) {
 			effect.Error = "job lifecycle expired before driver dispatch"
 		} else if e.work.Err() != nil {
 			effect.Error = e.work.Err().Error()
+		} else if submitErr != nil {
+			effect.Error = submitErr.Error()
+		} else if !submitBy.IsZero() && !time.Now().Before(submitBy) {
+			effect.Error = "operation deadline elapsed before submission"
 		} else {
 			if driver == nil {
 				factory := w.registry.Drivers[Version{Name: run.Binding.Driver, Version: run.Binding.DriverVersion}]
@@ -591,9 +596,13 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 			} else if lifecycleDue(run) {
 				effect.Error = "job lifecycle expired before driver dispatch"
 			} else {
-				operation, cancel := e.actionContext(run)
+				operation, cancel := e.actionContext(run, submitBy)
 				key := sha256.Sum256([]byte(fmt.Sprintf("%d:%s/%d:%s/%d", len(tenant), tenant, len(runID), runID, action.Sequence)))
-				if err := operation.Err(); err != nil {
+				// Driver preparation can outlast the original decision. Check
+				// the clock too, even if the cancellation timer has not run.
+				if !submitBy.IsZero() && !time.Now().Before(submitBy) {
+					effect.Error = "operation deadline elapsed before submission"
+				} else if err := operation.Err(); err != nil {
 					effect.Error = err.Error()
 				} else {
 					started := time.Now()

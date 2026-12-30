@@ -142,3 +142,65 @@ func TestDispatchReleaseDuringBackoffDoesNotWaitForPoll(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
 }
+
+// A current discovery page can rule out a revoked grant before Raft.
+// The state machine must still check any racing claim on a stale page.
+func TestDispatchRevokedGrantSkipsDispatchWithoutWriting(t *testing.T) {
+	b, d, owner := contentionFixture(t, false)
+	state(t, b, db.JobCommand{Advance: &db.AdvanceJob{JobOwner: owner, Kind: db.JobComplete, Status: db.JobSucceeded, Quiescent: true}})
+	setGrant := func(revision uint64, allowed bool) {
+		t.Helper()
+		state(t, b, db.JobCommand{Grant: &db.PutResourceGrant{ExpectedRevision: revision, Grant: db.ResourceGrant{TenantID: "t", ResourceID: "resource", Allowed: allowed}}})
+	}
+	setGrant(1, false)
+	initial := b.LastAppliedIndex()
+	for range 10 {
+		_, err := d.Tick(t.Context())
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { return d.Active() == 0 }, time.Second, time.Millisecond)
+	}
+	final := b.LastAppliedIndex()
+	run, err := b.GetJobRun("t", "waiter")
+	require.NoError(t, err)
+	require.Zero(t, run.AttemptCount)
+	require.Equal(t, db.JobReady, run.Status)
+	require.Equal(t, initial, final)
+	setGrant(2, true)
+	n, err := d.Tick(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Eventually(t, func() bool { return d.Active() == 0 }, time.Second, time.Millisecond)
+	run, err = b.GetJobRun("t", "waiter")
+	require.NoError(t, err)
+	require.Equal(t, db.JobSucceeded, run.Status)
+}
+
+func TestDispatchRevocationBetweenDiscoveryAndClaim(t *testing.T) {
+	b, d, owner := contentionFixture(t, true)
+	state(t, b, db.JobCommand{Advance: &db.AdvanceJob{JobOwner: owner, Kind: db.JobComplete, Status: db.JobSucceeded, Quiescent: true}})
+	state(t, b, db.JobCommand{Grant: &db.PutResourceGrant{ExpectedRevision: 1, Grant: db.ResourceGrant{
+		TenantID: "t", ResourceID: "resource", Allowed: false,
+	}}})
+	initial := b.LastAppliedIndex()
+	n, err := d.Tick(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Eventually(t, func() bool { return d.Active() == 0 }, time.Second, time.Millisecond)
+	for range 10 {
+		n, err = d.Tick(t.Context())
+		require.NoError(t, err)
+		require.Zero(t, n)
+	}
+	require.Equal(t, initial+1, b.LastAppliedIndex(), "only the stale first claim reached Raft")
+	run, err := b.GetJobRun("t", "waiter")
+	require.NoError(t, err)
+	require.Zero(t, run.AttemptCount)
+	require.Equal(t, db.JobReady, run.Status)
+	device, err := b.GetJobResource("resource")
+	require.NoError(t, err)
+	require.Equal(t, db.ResourceAvailable, device.State)
+	b.restart(t)
+	page, err := b.testBackend.ListDispatchJobs(nil, 2, nil)
+	require.NoError(t, err)
+	require.Empty(t, page.Entries)
+}

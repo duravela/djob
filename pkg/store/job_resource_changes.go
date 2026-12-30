@@ -22,6 +22,9 @@ func releasedJobResource(results []db.StateResult) bool {
 			return true
 		}
 		if j := result.Job; j != nil {
+			if j.Grant != nil && j.Grant.Allowed {
+				return true
+			}
 			if j.Resource != nil && j.Resource.State == db.ResourceAvailable {
 				return true
 			}

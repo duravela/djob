@@ -46,14 +46,14 @@ func TestLifecycleVersionClockAndAdoption(t *testing.T) {
 	stamped := start
 	stamped.JobObservedAt = h.at
 	require.Equal(t, JobCommandVersion, start.CommandVersion())
-	require.Equal(t, JobRecoveryCommandVersion, stamped.CommandVersion())
+	require.Equal(t, JobCoordinationCommandVersion, stamped.CommandVersion())
 	before, _ := start.Fingerprint()
 	after, _ := stamped.Fingerprint()
 	require.Equal(t, before, after)
 	result := h.db.ApplyEntries([]commit.Entry{logEntry(t, h.index+1, Command{Type: CmdState, Version: 27, State: &stamped})})
 	require.ErrorContains(t, result.Error, "requires version 28")
 	require.Equal(t, h.index, h.db.LastAppliedIndex())
-	// Replay the v28 envelope as it was written, before the v29 retry.
+	// Replay the v28 envelope as it was written, before the current retry.
 	h.index++
 	result = h.db.ApplyEntries([]commit.Entry{logEntry(t, h.index, Command{Type: CmdState, Version: JobLifecycleCommandVersion, State: &stamped})})
 	require.NoError(t, result.Error)

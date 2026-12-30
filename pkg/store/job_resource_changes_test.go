@@ -1,11 +1,12 @@
 package store
 
 import (
+	"testing"
+	"time"
+
 	"github.com/duravela/djob/pkg/commit"
 	"github.com/duravela/djob/pkg/db"
 	"github.com/stretchr/testify/require"
-	"testing"
-	"time"
 )
 
 func TestCommittedReleaseWakesDispatchers(t *testing.T) {
@@ -38,5 +39,28 @@ func TestCommittedReleaseWakesDispatchers(t *testing.T) {
 	case <-s.JobResourceChanges():
 		t.Fatal("subsequent scan got stale wake")
 	default:
+	}
+
+	apply(4, db.StateCommand{RequestID: "tenant", Job: &db.JobCommand{PutTenant: &db.PutJobTenant{Tenant: db.JobTenant{ID: "t"}}}})
+	apply(5, db.StateCommand{RequestID: "device", Job: &db.JobCommand{PutResource: &db.PutJobResource{Spec: db.ResourceSpec{ID: "device", Duplex: "half", Capacity: 1}}}})
+	change := func(i, rev uint64, request string, allow bool) {
+		t.Helper()
+		apply(i, db.StateCommand{RequestID: request, Job: &db.JobCommand{Grant: &db.PutResourceGrant{
+			ExpectedRevision: rev, Grant: db.ResourceGrant{TenantID: "t", ResourceID: "device", Allowed: allow},
+		}}})
+	}
+	change(6, 0, "grant", true)
+	signal := s.JobResourceChanges()
+	change(7, 1, "revoke", false)
+	select {
+	case <-signal:
+		t.Fatal("revocation signaled availability")
+	default:
+	}
+	change(8, 2, "restore", true)
+	select {
+	case <-signal:
+	case <-time.After(time.Second):
+		t.Fatal("restored grant failed to wake dispatcher")
 	}
 }

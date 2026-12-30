@@ -133,7 +133,13 @@ func controlJob(tx *bbolt.Tx, s *jobChanges, command StateCommand, c ControlJob,
 			return reject("not_ready", "pause has not reached a checkpoint")
 		}
 		control.PauseRequested = false
-		if err := resumeJob(tx, run, at); err != nil {
+		// Client time identifies this request and may be stale or ahead.
+		// Only the replicated controller observation can check a lease or timer.
+		observed := at
+		if tx.Bucket(metadataBucket).Get(formatKey)[0] >= jobCoordinationFormat {
+			observed = lifecycleTime(command)
+		}
+		if err := resumeJob(tx, run, observed); err != nil {
 			return err
 		}
 	case v.Handover != nil:

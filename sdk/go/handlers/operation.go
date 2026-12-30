@@ -66,20 +66,39 @@ func validOperationID(id string) bool {
 	return validOperation(id) && !strings.ContainsAny(id, "\x00\r\n\ufffd")
 }
 
-func operation(v djob.View) (djob.Decision, error) {
-	run := v.Run
+// OperationDeadline derives the operation/1 deadline from the pinned input
+// and creation time. The controller checks it independently of the worker's
+// checkpoint before dispatching submit. Follow-up actions can run later.
+func OperationDeadline(run djob.JobRun) (time.Time, error) {
+	_, deadline, err := operationConfig(run)
+	return deadline, err
+}
+
+func operationConfig(run djob.JobRun) (OperationInput, time.Time, error) {
 	var cfg OperationInput
 	ok := decodeConversation(run.Definition.Input, map[string]any{
 		"payload": &cfg.Payload, "timeout_ns": &cfg.Timeout, "poll_interval_ns": &cfg.PollInterval,
 		"allow_cancel_signal": &cfg.AllowCancelSignal, "cancel_on_timeout": &cfg.CancelOnTimeout,
 		"release_on_wait": &cfg.ReleaseOnWait,
 	})
-	if !ok || cfg.Timeout <= 0 || cfg.PollInterval < 0 || run.Binding == nil || run.CreatedAt.IsZero() || v.Now.IsZero() {
-		return djob.Decision{}, fmt.Errorf("operation requires a binding, positive timeout_ns and nonnegative poll_interval_ns")
+	if !ok || cfg.Timeout <= 0 || cfg.PollInterval < 0 || run.Binding == nil || run.CreatedAt.IsZero() {
+		return OperationInput{}, time.Time{}, fmt.Errorf("operation requires a binding, positive timeout_ns and nonnegative poll_interval_ns")
 	}
 	deadline := run.CreatedAt.Add(cfg.Timeout).UTC()
 	if deadline.Year() > 9999 {
-		return djob.Decision{}, fmt.Errorf("operation deadline exceeds timestamp range")
+		return OperationInput{}, time.Time{}, fmt.Errorf("operation deadline exceeds timestamp range")
+	}
+	return cfg, deadline, nil
+}
+
+func operation(v djob.View) (djob.Decision, error) {
+	run := v.Run
+	cfg, deadline, err := operationConfig(run)
+	if err != nil {
+		return djob.Decision{}, err
+	}
+	if v.Now.IsZero() {
+		return djob.Decision{}, fmt.Errorf("operation requires a decision time")
 	}
 	if run.Step == 0 && run.ActionCount == 0 && len(run.State) == 0 && run.PendingAction == nil && run.WaitKey == "" && run.WakeAt.IsZero() {
 		state := OperationState{Deadline: deadline}
@@ -99,7 +118,7 @@ func operation(v djob.View) (djob.Decision, error) {
 
 	// Never infer an unsubmitted operation from missing checkpoint data.
 	var state OperationState
-	ok = decodeConversation(run.State, map[string]any{
+	ok := decodeConversation(run.State, map[string]any{
 		"id": &state.ID, "phase": &state.Phase, "deadline": &state.Deadline, "cancel_requested": &state.CancelRequested,
 	})
 	if !ok || !state.Deadline.Equal(deadline) || run.Step == 0 || run.ActionCount == 0 ||

@@ -83,6 +83,26 @@ func claimFits(run *JobRun, used, limit uint64) bool {
 	return used < limit && claimCharge(run) < limit-used
 }
 
+// A redelivery needs an acknowledgement, not another full payload copy
+// at the expense of the next claim. Allow for resume on a paused run and
+// for a timer wake on a waiting run. These are checks, not reservations.
+func duplicateFits(run *JobRun, cost, used, limit uint64, coordinated bool) bool {
+	if used >= limit || cost >= limit-used {
+		return false
+	}
+	if !coordinated || run.OwnerID != "" || run.Status.Terminal() {
+		return true
+	}
+	remaining := limit - used - cost
+	if run.Status == JobPaused {
+		remaining -= min(remaining, claimCharge(run))
+	}
+	if !run.WakeAt.IsZero() && (run.Status == JobWaiting || run.Status == JobPaused) {
+		remaining -= min(remaining, claimCharge(run))
+	}
+	return claimFits(run, 0, remaining)
+}
+
 func exhaustedReadyRun(run *JobRun) bool {
 	l := run.Lifecycle
 	return l != nil && run.Status == JobReady && run.OwnerID == "" &&
@@ -246,6 +266,7 @@ func accountLifecycles(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, r *JobResu
 		return nil
 	}
 	recovery := format >= 22
+	coordinated := format >= jobCoordinationFormat
 	var expiries expiryCounts
 	if cmd.Job.ResolveResource != nil {
 		return settleBlockedLifecycle(tx, s, cmd.Job.ResolveResource.ResourceID)
@@ -279,8 +300,19 @@ func accountLifecycles(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, r *JobResu
 		}
 	}
 	draining := !noChange && (j.RecoveryWork() || j.Renew != nil || j.Wake != nil)
+	// One parent can attach or detach one outstanding dependency. Charge
+	// its reverse edge to that parent, regardless of staged write order.
+	// Actual child completion deposits still belong to each recipient.
+	var edgeCharge uint64
+	if coordinated && r.Run != nil {
+		for _, w := range *s {
+			if w.dependentsOnly {
+				edgeCharge += 1024
+			}
+		}
+	}
 	for _, w := range *s {
-		if !bytes.Equal(w.bucket, jobRunsBucket) {
+		if !bytes.Equal(w.bucket, jobRunsBucket) || coordinated && w.dependentsOnly {
 			continue
 		}
 		var old, run *JobRun
@@ -316,8 +348,9 @@ func accountLifecycles(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, r *JobResu
 		if noChange && run != nil && (r.Event != nil || r.Activation != nil || j.Cancel != nil || j.Control != nil) {
 			l := run.Lifecycle
 			cost := lifecycleCharge(run, r, false)
-			if l.Stopped || l.Elapsed || !now.Before(l.Deadline) || l.HistoryBytes >= l.Policy.MaxHistoryBytes || cost >= l.Policy.MaxHistoryBytes-l.HistoryBytes ||
-				original.HistoryBytes >= policy.MaxTenantHistoryBytes || cost >= policy.MaxTenantHistoryBytes-original.HistoryBytes {
+			if l.Stopped || l.Elapsed || !now.Before(l.Deadline) ||
+				!duplicateFits(run, cost, l.HistoryBytes, l.Policy.MaxHistoryBytes, coordinated) ||
+				!duplicateFits(run, cost, original.HistoryBytes, policy.MaxTenantHistoryBytes, coordinated) {
 				// A verified redelivery is entitled to the same public acknowledgement
 				// even when a new full payload copy cannot be admitted. Keep this new
 				// envelope's identity and response stable. Never modify earlier receipts.
@@ -367,6 +400,9 @@ func accountLifecycles(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, r *JobResu
 				l.NextPollAt = now.Add(l.Policy.MinPollInterval)
 			}
 			n := lifecycleCharge(run, r, old == nil || old.Lifecycle == nil)
+			if run == r.Run {
+				n += edgeCharge
+			}
 			if math.MaxUint64-l.HistoryBytes < n {
 				return fmt.Errorf("lifecycle history counter overflow")
 			}

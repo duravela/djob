@@ -175,7 +175,7 @@ func TestRecoveryLegacyGrantReplayAndUpgrade(t *testing.T) {
 	current.At, current.JobObservedAt, current.RequestID = h.at, h.at.Add(time.Second), "launch"
 	require.Equal(t, accepted, h.ok(current))
 	require.NoError(t, h.db.db.View(func(tx *bbolt.Tx) error {
-		require.Equal(t, []byte{22}, tx.Bucket(metadataBucket).Get(formatKey))
+		require.Equal(t, []byte{23}, tx.Bucket(metadataBucket).Get(formatKey))
 		return nil
 	}))
 	h.reject(lifeLaunch("new"), "lifecycle_limit")

@@ -228,8 +228,15 @@ func expectedAdmission(err error) bool {
 		return false
 	}
 	switch rejection.Code {
-	case "not_ready", "resource_busy", "channel_busy", "quota_exceeded", "stale_owner", "not_found",
-		"lifecycle_expired", "lifecycle_limit":
+	case "not_ready", "stale_owner", "not_found", "lifecycle_expired":
+		return true
+	}
+	return retryClaimRejection(rejection.Code)
+}
+
+func retryClaimRejection(code string) bool {
+	switch code {
+	case "resource_busy", "resource_denied", "channel_busy", "quota_exceeded", "lifecycle_limit":
 		return true
 	}
 	return false
@@ -247,7 +254,7 @@ func (d *Dispatcher) execute(key dispatchKey) {
 	d.mu.Lock()
 	delete(d.pending, key)
 	var rejection *db.CommandRejection
-	if result.Run == nil && errors.As(err, &rejection) && (rejection.Code == "resource_busy" || rejection.Code == "channel_busy" || rejection.Code == "quota_exceeded" || rejection.Code == "lifecycle_limit") {
+	if result.Run == nil && errors.As(err, &rejection) && retryClaimRejection(rejection.Code) {
 		d.retryClaim(key, time.Now())
 	} else {
 		delete(d.retries, key)
