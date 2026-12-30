@@ -155,6 +155,14 @@ Summing members would count the same expiries repeatedly. Scrapes read
 only the cached sample. Counts start with format 22, survive primary
 purge and can roll back with an older restored snapshot.
 
+Queue and state inventory use independent samples. Check
+`djob_queue_probe_success` and `djob_queue_sample_age_seconds` before
+interpreting the ready count. A busy database leaves the last valid
+sample intact. To avoid competing with another periodic read on every
+tick, the queue monitor adds 25 ms to its interval while probes report
+busy. It resumes the configured interval on the first non-busy result.
+It never waits on the database lock or starts a parallel retry.
+
 ## When execution stops
 
 1. Expiry or explicit revocation prevents further actions and lease

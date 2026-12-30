@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/duravela/djob/pkg/db"
@@ -155,4 +156,43 @@ func TestQueueMonitorNeverOverlapsOrDetachesAnUncooperativeProbe(t *testing.T) {
 	}
 	require.False(t, m.observation().running)
 	require.False(t, m.observation().haveSample)
+}
+
+// A recurring short database read at the same cadence must not prevent a
+// fresh observation forever. The probe still skips a busy database, and
+// the monitor must not add traffic to compensate for a missed sample.
+func TestQueueMonitorEscapesRecurringBusyWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const interval = MinQueueSampleInterval
+		m := newQueueMonitor(QueueMonitorConfig{SampleInterval: interval, ScanLimit: 1})
+		start := time.Now()
+		var attempts []time.Duration
+		m.probe = func(ctx context.Context, _ int) (db.QueueStats, error) {
+			elapsed := time.Since(start)
+			attempts = append(attempts, elapsed)
+			if elapsed%interval < interval/10 {
+				return db.QueueStats{}, db.ErrQueueStatsBusy
+			}
+			return db.QueueStats{AppliedIndex: 7, ObservedAt: time.Now(), Gateway: db.ReadyQueueStats{Complete: true}, Generic: db.ReadyQueueStats{Complete: true, Observed: 1}}, nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go m.run(ctx)
+		synctest.Wait()
+		first := m.observation()
+		require.False(t, first.haveSample)
+		require.EqualValues(t, 1, first.results[queueProbeBusy])
+		time.Sleep(3 * interval)
+		cancel()
+		synctest.Wait()
+		last := m.observation()
+		require.True(t, last.haveSample, "attempts at %v", attempts)
+		require.EqualValues(t, 7, last.stats.AppliedIndex)
+		require.EqualValues(t, 1, last.stats.Generic.Observed)
+		require.GreaterOrEqual(t, len(attempts), 3)
+		for i := 1; i < len(attempts); i++ {
+			require.GreaterOrEqual(t, attempts[i]-attempts[i-1], interval)
+		}
+		require.Equal(t, interval, attempts[2]-attempts[1], "resume the configured cadence after success")
+	})
 }

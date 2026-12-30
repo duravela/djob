@@ -411,7 +411,11 @@ func (c *cluster) awaitQueue(i int, complete bool) {
 			wanted = 1
 		}
 		if m["djob_queue_probe_success"] != 1 || m[`djob_queue_ready_runs_observed{profile="generic"}`] != 1 || m[`djob_queue_sample_complete{profile="generic"}`] != wanted {
-			return false, nil
+			return false, fmt.Errorf("member %d queue probe success %.0f, busy %.0f, errors %.0f, observed %.0f, complete %.0f (want %.0f), inventory ready %.0f, inventory complete %.0f",
+				i, m["djob_queue_probe_success"], m[`djob_queue_probe_results_total{result="busy"}`],
+				m[`djob_queue_probe_results_total{result="error"}`], m[`djob_queue_ready_runs_observed{profile="generic"}`],
+				m[`djob_queue_sample_complete{profile="generic"}`], wanted,
+				m[`djob_state_inventory{kind="generic_runs",state="ready"}`], m[`djob_state_sample_complete{kind="generic_runs"}`])
 		}
 		_, exact := m[`djob_queue_ready_runs{profile="generic"}`]
 		if exact != complete {
