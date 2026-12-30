@@ -48,9 +48,8 @@ export function buildMaintenanceMutation(fields, record) {
   return {set_maintenance: {...resourceRevision(record), hold: !record.resource.maintenance, reason}};
 }
 function ratePolicyMatches(actual, requested) {
-  return ['claim', 'action'].every(lane =>
-    actual?.[lane + '_interval_ns'] === (requested[lane + '_interval_ns'] ?? '0') &&
-    actual?.[lane + '_burst'] === (requested[lane + '_burst'] ?? 0));
+  return ['claim_interval_ns', 'claim_burst', 'action_interval_ns', 'action_burst']
+    .every(field => requested?.[field] != null && actual?.[field] === requested[field]);
 }
 export function buildRateMutation(fields, record) {
   const reason = String(fields.get('reason') ?? '').trim();
@@ -78,9 +77,10 @@ export function checkResourceAudit(pending, audit) {
   if (change) valid &&= audit.maintenance_operation === (change.hold ? 'hold' : 'reopen');
   if (resolution) valid &&= audit.quiescent && audit.epoch === resolution.expected_epoch;
   if (rate) {
-    const enabled = rate.policy.claim_burst || rate.policy.action_burst;
+    const enabled = rate.policy?.claim_burst || rate.policy?.action_burst;
     valid &&= enabled ? audit.rate_operation === 'set' && ratePolicyMatches(audit.rate, rate.policy)
-      : audit.rate_operation === 'clear' && !audit.rate;
+      : audit.rate_operation === 'clear' && !audit.rate &&
+        ratePolicyMatches(rate.policy, {claim_interval_ns: '0', claim_burst: 0, action_interval_ns: '0', action_burst: 0});
   }
   if (!valid) throw new Error('Resource audit does not match the reviewed request.');
 }

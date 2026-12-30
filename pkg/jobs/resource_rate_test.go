@@ -107,3 +107,31 @@ func TestResourceRateDispatcherWakesWithoutBusyLoop(t *testing.T) {
 	require.Len(t, claims, 2)
 	require.GreaterOrEqual(t, claims[1].Sub(claims[0]), interval)
 }
+
+func TestResourceRateClaimRaceDoesNotMaskPolicyClear(t *testing.T) {
+	var calls atomic.Int32
+	b, reg := rateWorkerFixture(t, db.ResourceRatePolicy{ClaimInterval: time.Hour, ClaimBurst: 1}, oneAction, &calls)
+	page, err := b.ListDispatchJobs(nil, 1, nil)
+	require.NoError(t, err)
+	require.Len(t, page.Entries, 1)
+	launch(t, b, "t", "job", "other")
+	_, err = worker(t, b, Config{}, reg).Execute(t.Context(), "t", "other")
+	require.NoError(t, err)
+	stale := &contentionBackend{testBackend: b, stale: &page}
+	d, err := NewDispatcher(stale, DispatchConfig{PollInterval: 10 * time.Millisecond}, Config{}, reg)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, d.Close(context.Background())) }()
+	started, err := d.Tick(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, started)
+	require.Eventually(t, func() bool { return d.Active() == 0 }, 2*time.Second, time.Millisecond)
+	require.Equal(t, int32(1), calls.Load())
+	stale.stale = nil
+	state(t, b, db.JobCommand{SetRate: &db.SetResourceRate{ResourceID: "pool", ExpectedRevision: 2, Actor: "ops", Reason: "service has recovered"}})
+	require.Eventually(t, func() bool {
+		_, err := d.Tick(t.Context())
+		r, e := b.GetJobRun("t", "r")
+		return err == nil && e == nil && r.Status == db.JobSucceeded
+	}, 3*time.Second, 10*time.Millisecond)
+	require.Equal(t, int32(2), calls.Load())
+}

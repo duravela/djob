@@ -271,7 +271,9 @@ func (d *Dispatcher) execute(key dispatchKey) {
 	var rejection *db.CommandRejection
 	if result.Run == nil && errors.As(err, &rejection) && retryClaimRejection(rejection.Code) {
 		d.retryClaim(key, time.Now())
-		if rejection.Code == "resource_rate_claim" && !rejection.RetryAt.IsZero() {
+		// Discovery handles long waits and notices policy changes. Do
+		// not let a stale rejection suppress an eligible job for hours.
+		if rejection.Code == "resource_rate_claim" && rejection.RetryAt.Before(d.retries[key].until) && rejection.RetryAt.After(time.Now()) {
 			r := d.retries[key]
 			r.until = rejection.RetryAt
 			d.retries[key] = r

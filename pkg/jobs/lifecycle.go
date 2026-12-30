@@ -72,6 +72,54 @@ type deferredPoll struct {
 	step    uint64
 	eventID string
 	until   time.Time
+	probeAt time.Time
+}
+
+// Let the handler observe the submission deadline before spending credit.
+func deferAction(run *db.JobRun, eventID, operation string, retryAt time.Time) deferredPoll {
+	now := time.Now()
+	if !retryAt.After(now) {
+		// A controller clock behind our own must not cause a hot loop.
+		retryAt = now.Add(100 * time.Millisecond)
+	}
+	if deadline, err := submissionDeadline(run, operation); err == nil && !deadline.IsZero() && deadline.Before(retryAt) {
+		retryAt = deadline
+	}
+	return deferredPoll{step: run.Step, eventID: eventID, until: retryAt, probeAt: now.Add(time.Second)}
+}
+
+// Check for a cleared policy at most once per second while throttled.
+// A read is only a wake-up hint. No handler invocation, decision budget
+// or Raft receipt is needed while any required lane remains unavailable.
+func (p *deferredPoll) waitUntil(b Backend, run *db.JobRun) time.Time {
+	if p.probeAt.IsZero() || !p.probeAt.Before(p.until) {
+		return p.until
+	}
+	now := time.Now()
+	if !now.Before(p.probeAt) {
+		reader, ok := b.(interface {
+			GetJobResource(string) (*db.JobResource, error)
+		})
+		if !ok {
+			return p.until
+		}
+		ready := true
+		for _, id := range run.Resources {
+			resource, err := reader.GetJobResource(id)
+			if err != nil || resource == nil || now.Before(resource.ActionNextAt) {
+				ready = false
+				break
+			}
+		}
+		if ready {
+			return time.Time{}
+		}
+		p.probeAt = now.Add(time.Second)
+	}
+	if p.probeAt.Before(p.until) {
+		return p.probeAt
+	}
+	return p.until
 }
 
 func (p deferredPoll) pending(run *db.JobRun, eventID string) bool {

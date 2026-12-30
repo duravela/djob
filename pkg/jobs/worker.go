@@ -502,8 +502,11 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 			eventID = view.Event.ID
 		}
 		if deferred.pending(run, eventID) {
-			e.waitForChange(run, deferred.until)
-			continue
+			if until := deferred.waitUntil(w.backend, run); !until.IsZero() {
+				e.waitForChange(run, until)
+				continue
+			}
+			deferred = deferredPoll{}
 		}
 		if decisions >= w.cfg.MaxDecisions {
 			return finish(run, decisionLimit(run), view.Event)
@@ -554,8 +557,7 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 					// The attempted checkpoint and inbox consumption rolled
 					// back. Keep the same attempt, driver and lease. The next
 					// evaluation rechecks cancellation, pause and deadlines.
-					deferred = deferredPoll{step: run.Step, eventID: eventID, until: rejection.RetryAt}
-					e.waitForChange(run, rejection.RetryAt)
+					deferred = deferAction(run, eventID, decision.Operation, rejection.RetryAt)
 					continue
 				}
 			}

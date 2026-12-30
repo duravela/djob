@@ -14,7 +14,7 @@ import (
 
 func TestResourceRateReviewRequiresOperatorAndExplicitPolicy(t *testing.T) {
 	platform := Identity{Role: "operator"}
-	claim := map[string]any{"claim_interval_ns": "1000001", "claim_burst": 3}
+	claim := map[string]any{"claim_interval_ns": "1000001", "claim_burst": 3, "action_interval_ns": "0", "action_burst": 0}
 	rate := map[string]any{"resource_id": "pool", "expected_revision": "3", "policy": claim, "reason": "upstream budget"}
 	body := map[string]any{"set_rate": rate}
 	review := func(identity Identity) int {
@@ -27,6 +27,12 @@ func TestResourceRateReviewRequiresOperatorAndExplicitPolicy(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, review(Identity{Role: role, TenantID: "alpha"}))
 	}
 	require.Equal(t, http.StatusOK, review(platform))
+	for _, field := range []string{"claim_interval_ns", "claim_burst", "action_interval_ns", "action_burst"} {
+		saved := claim[field]
+		delete(claim, field)
+		require.Equal(t, http.StatusBadRequest, review(platform), "omitted %s", field)
+		claim[field] = saved
+	}
 	body["tenant_id"] = "alpha"
 	require.Equal(t, http.StatusBadRequest, review(platform))
 	delete(body, "tenant_id")
@@ -38,11 +44,11 @@ func TestResourceRateReviewRequiresOperatorAndExplicitPolicy(t *testing.T) {
 		{"reason", "  "}, {"reason", strings.Repeat("界", 1366)},
 		{"policy", nil}, {"policy", map[string]any{}},
 		{"policy", map[string]any{"claim_interval_ns": "0", "claim_burst": 0}},
-		{"policy", map[string]any{"claim_interval_ns": "1000000"}},
-		{"policy", map[string]any{"action_burst": 1}},
-		{"policy", map[string]any{"claim_interval_ns": "999999", "claim_burst": 1}},
-		{"policy", map[string]any{"action_interval_ns": "86400000000001", "action_burst": 1}},
-		{"policy", map[string]any{"action_interval_ns": "86400000000000", "action_burst": 10001}},
+		{"policy", map[string]any{"claim_interval_ns": "1000000", "claim_burst": 1}},
+		{"policy", map[string]any{"action_interval_ns": "1000000", "action_burst": 1}},
+		{"policy", map[string]any{"claim_interval_ns": "999999", "claim_burst": 1, "action_interval_ns": "0", "action_burst": 0}},
+		{"policy", map[string]any{"claim_interval_ns": "0", "claim_burst": 0, "action_interval_ns": "86400000000001", "action_burst": 1}},
+		{"policy", map[string]any{"claim_interval_ns": "0", "claim_burst": 0, "action_interval_ns": "86400000000000", "action_burst": 10001}},
 	} {
 		saved := rate[tc.field]
 		rate[tc.field] = tc.value

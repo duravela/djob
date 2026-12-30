@@ -5931,7 +5931,8 @@ func (x *ResourceRatePolicy) GetActionBurst() uint32 {
 }
 
 // Platform operator, global resource. Replace the whole policy at the
-// observed revision. Clearing requires all four fields explicitly zero.
+// observed revision. Every edit requires all four fields, including zeros
+// for disabled lanes. Set all four to zero to clear the policy.
 type SetResourceRate struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	ResourceId       string                 `protobuf:"bytes,1,opt,name=resource_id,json=resourceId,proto3" json:"resource_id,omitempty"`

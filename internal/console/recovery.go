@@ -57,8 +57,11 @@ func validateRecoveryPreparation(q *jp.MutationRequest, identity Identity) (int,
 		if identity.Role != "operator" || identity.TenantID != "" {
 			return http.StatusForbidden, "resource rate changes require a platform operator"
 		}
-		if q.TenantId != "" || !validID(x.ResourceId) || x.ExpectedRevision == 0 || x.ExpectedRevision == math.MaxUint64 || !validReason(x.Reason) || !x.Policy.Explicit() {
-			return http.StatusBadRequest, "provide a global resource, exact revision, explicit rate policy and a reason within 4096 UTF-8 bytes"
+		if q.TenantId != "" || !validID(x.ResourceId) || x.ExpectedRevision == 0 || x.ExpectedRevision == math.MaxUint64 || !validReason(x.Reason) {
+			return http.StatusBadRequest, "provide a global resource, exact revision and a reason within 4096 UTF-8 bytes"
+		}
+		if !x.Policy.Explicit() {
+			return http.StatusBadRequest, "provide all four rate policy fields, including both zeros for each disabled limit"
 		}
 		p := db.ResourceRatePolicy{
 			ClaimInterval: time.Duration(x.Policy.GetClaimIntervalNs()), ClaimBurst: x.Policy.GetClaimBurst(),

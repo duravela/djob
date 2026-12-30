@@ -221,7 +221,7 @@ func publicJobMutation(p *apiCredential, q *jp.MutationRequest) (*db.JobCommand,
 		c.Signal = &db.SignalJob{TenantID: tenant, RunID: x.RunId, EventID: x.EventId, Key: x.Key, Data: x.Data}
 	case *jp.MutationRequest_SetRate:
 		if v == nil || v.SetRate == nil || !v.SetRate.Policy.Explicit() {
-			return nil, nil, status.Error(codes.InvalidArgument, "provide a rate policy or explicitly set all four values to zero to clear it")
+			return nil, nil, status.Error(codes.InvalidArgument, "provide all four rate policy fields, including both zeros for each disabled limit")
 		}
 		x, policy := v.SetRate, v.SetRate.Policy
 		if x.ExpectedRevision == 0 || x.ExpectedRevision == math.MaxUint64 {

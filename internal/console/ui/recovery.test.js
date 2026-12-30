@@ -131,7 +131,7 @@ test('rate audits verify each reviewed lane, the revision and the explicit clear
   const set = {...audit, rate: policy, rate_operation: 'set'};
   checkResourceAudit(pending, set);
   const compact = {claim_interval_ns: '1000000', claim_burst: 3};
-  checkResourceAudit({...pending, request: {set_rate: {...request.set_rate, policy: compact}}}, set);
+  assert.throws(() => checkResourceAudit({...pending, request: {set_rate: {...request.set_rate, policy: compact}}}, set));
   for (const key of Object.keys(policy)) {
     assert.throws(() => checkResourceAudit(pending, {...set, rate: {...policy, [key]: '999'}}));
   }
@@ -143,6 +143,8 @@ test('rate audits verify each reviewed lane, the revision and the explicit clear
   const clear = {request_id: audit.request_id, request: buildRateMutation(zeros, source)};
   assert.deepEqual(clear.request.set_rate.policy, {claim_interval_ns: '0', claim_burst: 0, action_interval_ns: '0', action_burst: 0});
   checkResourceAudit(clear, {...audit, rate_operation: 'clear', rate: null});
+  const partial = {set_rate: {...request.set_rate, policy: {claim_interval_ns: '0', claim_burst: 0}}};
+  assert.throws(() => checkResourceAudit({...clear, request: partial}, {...audit, rate_operation: 'clear', rate: null}));
   assert.throws(() => checkResourceAudit(clear, set));
   assert.throws(() => checkResourceAudit(clear, {...set, rate_operation: 'clear'}));
 });

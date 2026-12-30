@@ -26,9 +26,17 @@ func TestCLIResourceRateBurstFailover(t *testing.T) {
 	}
 	set := object{"command": c.meta(), "set_rate": object{
 		"resource_id": pool, "expected_revision": "1", "reason": "shared account budget",
-		"policy": object{"claim_interval_ns": strconv.FormatInt(int64(interval), 10), "claim_burst": 2},
+		"policy": object{
+			"claim_interval_ns": strconv.FormatInt(int64(interval), 10), "claim_burst": 2,
+			"action_interval_ns": "0", "action_burst": 0,
+		},
 	}}
 	ack := c.request(i, "POST", "/api/jobs/v1/mutate", "platform", set, 200)
+	// Replacing only the action lane must not silently erase the claim limit.
+	c.request(i, "POST", "/api/jobs/v1/mutate", "platform", object{"command": c.meta(), "set_rate": object{
+		"resource_id": pool, "expected_revision": "2", "reason": "incomplete update",
+		"policy": object{"action_interval_ns": "1000000", "action_burst": 1},
+	}}, 400)
 	resource := func(member int) object {
 		t.Helper()
 		return c.request(member, "POST", "/api/jobs/v1/get", "platform", object{"reference": object{"kind": "RESOURCE", "id": pool}}, 200)["resource"].(map[string]any)

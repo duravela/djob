@@ -52,6 +52,8 @@ func TestResourceRateRequiresExplicitPolicyAndPlatformAuthority(t *testing.T) {
 			q.GetSetRate().Policy = &jp.ResourceRatePolicy{ClaimBurst: proto.Uint32(0)}
 		},
 		func(q *jp.MutationRequest) { q.GetSetRate().Policy.ClaimBurst = nil },
+		func(q *jp.MutationRequest) { q.GetSetRate().Policy.ClaimIntervalNs = nil },
+		func(q *jp.MutationRequest) { q.GetSetRate().Policy.ActionBurst = nil },
 		func(q *jp.MutationRequest) { q.GetSetRate().Policy.ActionIntervalNs = nil },
 		func(q *jp.MutationRequest) { q.GetSetRate().Policy.ClaimIntervalNs = proto.Int64(-1) },
 		func(q *jp.MutationRequest) {
@@ -98,6 +100,21 @@ func TestResourceRateAcrossTransportsAndReceiptReplay(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Records, 1)
 	require.True(t, proto.Equal(r, page.Records[0].GetResource()))
+	// A valid nonzero pair is still a partial replacement. Neither transport
+	// may infer zeros for the other pair and remove an existing limit.
+	for _, partial := range []*jp.ResourceRatePolicy{
+		{ClaimIntervalNs: proto.Int64(1000000), ClaimBurst: proto.Uint32(1)},
+		{ActionIntervalNs: proto.Int64(1000000), ActionBurst: proto.Uint32(1)},
+	} {
+		edit := rateRequest("partial", 2, p)
+		edit.GetSetRate().Policy = partial
+		_, err = c.Mutate(genericContext(op), edit)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+		require.Contains(t, status.Convert(err).Message(), "all four")
+		code, _ := genericHTTP(t, s, "/api/jobs/v1/mutate", genericToken(op), edit, nil)
+		require.Equal(t, http.StatusBadRequest, code)
+		require.True(t, proto.Equal(r, get()))
+	}
 	_, err = c.Mutate(genericContext(op), maintenanceRequest("stale", 1, true))
 	require.Equal(t, codes.Aborted, status.Code(err))
 	mutateJob(t, c, op, maintenanceRequest("hold", 2, true))

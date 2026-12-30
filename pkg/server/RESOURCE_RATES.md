@@ -80,7 +80,12 @@ replace ingress quotas, capacity, fencing, leases or idempotency.
 The Jobs dispatcher skips known ineligible claims and coalesces wake-ups.
 Legacy gateway discovery skips held or throttled channels. A worker
 waiting for action credit keeps its lease and rechecks pause, cancellation
-and deadlines. All existing decision, lifecycle, hold and poll budgets
+and deadlines, including the first submission cutoff. Standard workers
+also check for a cleared policy once a second during long deferrals.
+An embedded backend without GetJobResource waits for the recorded retry
+time or the earlier submission cutoff. The dispatcher rechecks eligibility
+after a bounded claim conflict backoff. All existing decision, lifecycle,
+hold and poll budgets
 still apply. A delay can exhaust a deadline. Use `claim_next_at` and
 `action_next_at` to diagnose waits. Another tenant can spend the credit
 first. Every transition rechecks eligibility under Raft.
