@@ -43,6 +43,7 @@ type jobsServer struct {
 	deploymentSessions func(db.WorkerDeployment, time.Time) jp.WorkerDeploymentSessions
 	membership         *node.RaftNode
 	membershipGuard    func() error
+	waitStop           <-chan struct{}
 }
 
 // NewJobsService requires explicit credentials even when legacy APIs are open.
@@ -88,7 +89,13 @@ func jobScope(p *apiCredential, tenant string, role APIRole, platform, global, c
 	if p.role == APIWorker || p.role == APIMonitor {
 		return denied()
 	}
-	if p.role == APICallback {
+	// Only this specific role can deliver operation hints. The existing
+	// callback role can signal ordinary jobs and remains independent.
+	if p.role == APIOperationHint || role == APIOperationHint {
+		if p.role != role || p.tenantID == "" {
+			return denied()
+		}
+	} else if p.role == APICallback {
 		if !callback {
 			return denied()
 		}
@@ -478,6 +485,8 @@ func (s *jobsServer) HTTPHandler() http.Handler {
 	mux.HandleFunc("GET /api/jobs/v1/identity", s.identityHTTP)
 	mux.HandleFunc("POST /api/jobs/v1/control", s.jobControlHTTP)
 	mux.HandleFunc("POST /api/jobs/v1/interaction", s.jobInteractionHTTP)
+	mux.HandleFunc("POST /api/jobs/v1/wait", s.jobWaitHTTP)
+	mux.HandleFunc("POST /api/jobs/v1/operation/hint", s.jobOperationHintHTTP)
 	s.registerLifecycleHTTP(mux)
 	mux.HandleFunc("GET /api/jobs/v1/cluster/members", s.membershipHTTP)
 	mux.HandleFunc("POST /api/jobs/v1/cluster/members", s.membershipHTTP)

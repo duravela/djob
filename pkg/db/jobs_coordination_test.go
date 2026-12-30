@@ -149,7 +149,7 @@ func TestCoordinationActivationRedeliveryPreservesFirstClaim(t *testing.T) {
 }
 
 // A v29 response is immutable, even when it came from an early resume.
-// A v30 claim is a separate decision and must check the actual wake condition.
+// A current claim is a separate decision and must check the actual wake condition.
 func TestCoordinationUpgradeRechecksReadyTimer(t *testing.T) {
 	for _, mode := range []string{"timer", "event"} {
 		t.Run(mode, func(t *testing.T) {
@@ -181,7 +181,7 @@ func TestCoordinationUpgradeRechecksReadyTimer(t *testing.T) {
 			claim := jc(JobCommand{Claim: &ClaimJob{JobOwner: JobOwner{TenantID: "t", RunID: "r", AttemptID: "second", OwnerID: "w"}, LeaseUntil: due.Add(time.Minute)}})
 			claim.RequestID, claim.At, claim.JobObservedAt = "early", due, h.at
 			refusal := h.reject(claim, "not_ready")
-			format(23)
+			format(24)
 			require.Equal(t, legacy, h.ok(resume))
 			bus, err := h.db.GetJobResource("bus")
 			require.NoError(t, err)

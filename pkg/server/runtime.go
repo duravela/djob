@@ -77,6 +77,7 @@ func (s *topLevelServer) startRuntime(parent context.Context) error {
 	}
 	s.application = application
 	s.jobs.membership = application.Raft
+	s.jobs.waitStop = s.life.Done()
 	s.jobs.membershipGuard = func() error {
 		if reason := s.admission.reason(); reason == "clock_untrusted" || reason == "storage_exhausted" {
 			return status.Error(codes.Unavailable, "membership admission held")

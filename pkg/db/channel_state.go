@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/gob"
 	"errors"
 	"fmt"
@@ -70,7 +71,7 @@ func writeRecord(tx *bbolt.Tx, bucket []byte, id string, record any) error {
 	return tx.Bucket(bucket).Put([]byte(id), data.Bytes())
 }
 
-func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32) (StateResult, error) {
+func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32, observation *jobCommit) (StateResult, error) {
 	if err := command.Validate(); err != nil {
 		return StateResult{}, fmt.Errorf("invalid state envelope: %w", err)
 	}
@@ -155,6 +156,9 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32) (Stat
 			if version >= JobCoordinationCommandVersion {
 				required = jobCoordinationFormat
 			}
+			if version >= JobCallbackCommandVersion {
+				required = jobCallbackFormat
+			}
 			// Format 19 requires this bucket even for installations with no sessions.
 			if tx.Bucket(metadataBucket).Get(formatKey)[0] < 19 {
 				if _, err := tx.CreateBucketIfNotExists(oidcLogoutBucket); err != nil {
@@ -163,6 +167,11 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32) (Stat
 			}
 		}
 		if tx.Bucket(metadataBucket).Get(formatKey)[0] < required {
+			if required >= jobCallbackFormat {
+				if err := tx.Bucket(metadataBucket).Put(jobObservationStartKey, binary.BigEndian.AppendUint64(nil, observation.index)); err != nil {
+					return StateResult{}, err
+				}
+			}
 			if err := tx.Bucket(metadataBucket).Put(formatKey, []byte{required}); err != nil {
 				return StateResult{}, err
 			}
@@ -205,7 +214,7 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32) (Stat
 			transitionErr = checkWorkerClaim(tx, command)
 		}
 		if transitionErr == nil {
-			transitionErr = transitionJob(tx, command, &result, version)
+			transitionErr = transitionJob(tx, command, &result, version, observation)
 		}
 	} else if command.PutSchedule != nil || command.PauseSchedule != nil || command.Materialize != nil {
 		transitionErr = transitionSchedule(tx, command, &result)

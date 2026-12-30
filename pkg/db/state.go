@@ -41,9 +41,11 @@ const (
 	JobLifecycleCommandVersion               uint32 = 28
 	JobRecoveryCommandVersion                uint32 = 29
 	JobCoordinationCommandVersion            uint32 = 30
-	CurrentCommandVersion                           = JobCoordinationCommandVersion
+	JobCallbackCommandVersion                uint32 = 31
+	CurrentCommandVersion                           = JobCallbackCommandVersion
 	jobCoordinationFormat                    byte   = 23 // Controller-timed resume and isolated lifecycle accounting.
-	CurrentDatabaseFormat                           = jobCoordinationFormat
+	jobCallbackFormat                        byte   = 24 // Scoped operation hints and durable change cursors.
+	CurrentDatabaseFormat                           = jobCallbackFormat
 )
 
 var (
@@ -131,7 +133,11 @@ func (q *DB) applyBatches(batches []commandBatch) *ApplyCommandResult {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	result := &ApplyCommandResult{JobErrors: make(map[string]error)}
-	var commands []Command
+	type indexedCommand struct {
+		Command
+		index uint64
+	}
+	var commands []indexedCommand
 	index := q.lastAppliedIndex
 	for i, batch := range batches {
 		if batch.index == 0 || (i > 0 && batch.index <= batches[i-1].index) {
@@ -151,7 +157,7 @@ func (q *DB) applyBatches(batches []commandBatch) *ApplyCommandResult {
 				result.Error = fmt.Errorf("unsupported command version %d at index %d", cmd.Version, batch.index)
 				return result
 			}
-			commands = append(commands, cmd)
+			commands = append(commands, indexedCommand{cmd, batch.index})
 		}
 		index = batch.index
 	}
@@ -159,6 +165,7 @@ func (q *DB) applyBatches(batches []commandBatch) *ApplyCommandResult {
 		return result
 	}
 	before := *q.Metrics
+	var observation jobCommit
 	err := q.db.Update(func(tx *bbolt.Tx) error {
 		for _, cmd := range commands {
 			switch cmd.Type {
@@ -225,7 +232,8 @@ func (q *DB) applyBatches(batches []commandBatch) *ApplyCommandResult {
 				if cmd.Version < version {
 					return fmt.Errorf("state operation requires version %d", version)
 				}
-				stateResult, err := applyStateCommand(tx, *cmd.State, version)
+				observation.index = cmd.index
+				stateResult, err := applyStateCommand(tx, *cmd.State, version, &observation)
 				if err != nil {
 					return err
 				}
@@ -240,6 +248,7 @@ func (q *DB) applyBatches(batches []commandBatch) *ApplyCommandResult {
 		*q.Metrics = before
 		return &ApplyCommandResult{Error: fmt.Errorf("apply through index %d: %w", index, err)}
 	}
+	result.JobChanges = observation.keys
 	q.lastAppliedIndex = index
 	_ = q.db.View(func(tx *bbolt.Tx) error { q.refreshMetrics(tx); return nil })
 	return result

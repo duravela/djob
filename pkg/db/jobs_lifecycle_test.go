@@ -46,7 +46,7 @@ func TestLifecycleVersionClockAndAdoption(t *testing.T) {
 	stamped := start
 	stamped.JobObservedAt = h.at
 	require.Equal(t, JobCommandVersion, start.CommandVersion())
-	require.Equal(t, JobCoordinationCommandVersion, stamped.CommandVersion())
+	require.Equal(t, JobCallbackCommandVersion, stamped.CommandVersion())
 	before, _ := start.Fingerprint()
 	after, _ := stamped.Fingerprint()
 	require.Equal(t, before, after)

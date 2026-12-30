@@ -74,6 +74,9 @@ func validateCompactSchema(tx *bbolt.Tx) (uint64, byte, error) {
 			}
 		}
 	}
+	if _, err := observationBaseline(tx, index); err != nil {
+		return 0, 0, err
+	}
 	return index, format, nil
 }
 

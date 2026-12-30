@@ -87,11 +87,15 @@ A [persistent handle](sdk/go/conversation/README.md#reconnect-to-any-provisioned
 
 For example, a service submits an export and receives HTTP 202. The [operation handler](sdk/go/handlers/OPERATIONS.md) records the provider ID. Hours later a callback wakes the job and the driver checks the actual result. A job that protects a selected device keeps its reservation by default. A handler that can safely start a new session can explicitly quiesce and release at a wait.
 
+Use [resumable waiting](sdk/go/conversation/README.md#resumable-waiting) to save a cursor, disconnect and check for changes on another controller. Each wait lasts at most five seconds and leaves the job's deadlines intact. For a controlled operation, [delegate a callback](sdk/go/handlers/OPERATIONS.md#delegating-an-operation-hint) to a tenant adapter with the dedicated `operation_hint` role after the provider confirms submission. The adapter can request a status check for that operation. Only the driver can establish its result.
+
+The [three-controller test](pkg/server/job_offline_test.go) disconnects the caller, stops the leader and puts a second tenant on the released resource. Duplicate notifications lead to one reconciliation after the resource becomes available. The returning caller reads the result using its saved cursor.
+
 [Interactive jobs](sdk/go/conversation/INTERACTIONS.md) have a [bounded lifecycle](sdk/go/conversation/LIFECYCLES.md). By default a new run gets 24 hours, with earlier stops after six hours without progress, one hour paused or 30 minutes continuously holding a resource. A worker heartbeat extends none of these clocks. Operators can [inspect, extend eligible grants and revoke work](sdk/go/conversation/LIFECYCLE_API.md). [API admission limits](pkg/server/INGRESS.md) reserve capacity for cancellation and recovery.
 
 Use [AwaitResult](sdk/go/conversation/README.md#large-terminal-results) for large terminal payloads. The SDK exposes temporary [retry hints](sdk/go/conversation/README.md#handling-http-429) without retrying mutations. The dispatcher skips occupied devices and the engine [records why a grant expired](sdk/go/conversation/LIFECYCLES.md#expiry-diagnostics). Full receipts remain available after primary cleanup unless an operator explicitly compacts them or enables [automatic receipt retention](pkg/scheduler/RECEIPT_RETENTION.md).
 
-**Upgrade all controllers before resuming job traffic.** Run mutations, scheduled launches, worker transitions and purges can activate Raft command version 30 and database format 23. Upgrade independent workers as well to enforce operation deadlines through driver setup. Ungoverned runs remain outside lifecycle accounting until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
+**Upgrade all controllers before resuming job traffic.** Run mutations, scheduled launches, worker transitions and purges can activate Raft command version 31 and database format 24. Even a rejected v31 command can activate the format. Upgrade independent workers as well to enforce operation deadlines through driver setup. Ungoverned runs remain outside lifecycle accounting until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
 
 ## What survives a failure
 

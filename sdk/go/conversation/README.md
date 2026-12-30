@@ -40,6 +40,11 @@ including an early finish. Keep that credential with trusted callers. A
 callback cannot read replies. A reader can inspect records and a writer can
 also launch, signal and cancel.
 
+For provider notifications on controlled operations, provision a separate
+tenant credential with the [`operation_hint` role](../handlers/OPERATIONS.md#delegating-an-operation-hint).
+It can only deliver delegated notifications. It cannot send commands, even
+to an ordinary job in the same tenant.
+
 ## Drive a run
 
 The snippets use `github.com/duravela/djob/sdk/go` as `djob`, its
@@ -167,7 +172,7 @@ return consume(final.Result)
 ```
 
 `Status` retrieves a summary. `Inspect` includes checkpoint and result bytes.
-`Await` polls summaries every 250 ms and fetches the full terminal record.
+By default, `Await` polls summaries every 250 ms and fetches the full terminal record.
 `AwaitResult` follows the same polling and identity checks, then retrieves
 only the outcome. Both keep the highest step observed during that wait, so a
 stale follower cannot replace a resolution with a lower-step `unknown`.
@@ -187,6 +192,76 @@ Retention and purge apply to these records.
 [The end-to-end test](../../../pkg/server/job_handles_test.go) exercises a
 dropped wait, reattachment under a reader credential, a callback, terminal
 results and paginated history.
+
+## Resumable waiting
+
+To wait across a disconnect, store the last processed cursor alongside the
+tenant and run ID. Call `WaitForChange` with an empty cursor for an immediate
+observation. Reuse its cursor for subsequent calls, including from another
+process or controller in the same cluster. The Jobs API checks current reader
+access on every request. Possession of a cursor grants no access.
+
+```go
+// savedCursor is empty on the first call. checkAndSave processes the
+// observation and records the cursor together in application storage.
+job, err := client.Attach(ctx, "report-42")
+if err != nil {
+    return err
+}
+for {
+    o, err := job.WaitForChange(ctx, savedCursor)
+    if err != nil {
+        return err // retain savedCursor, including after a lost response
+    }
+    if !o.Changed {
+        continue
+    }
+    if err := checkAndSave(ctx, o); err != nil {
+        return err
+    }
+    savedCursor = o.Cursor
+    if o.Status.Terminal() {
+        return nil // unknown still requires reconciliation
+    }
+}
+```
+
+The observation contains the pinned definition identity, execution status,
+step, action and attempt counts, pending action status, control and lifecycle
+revisions, pause and cancellation flags, timer, deadline and expiry cause.
+Use `History`, `Interaction`, `Lifecycle` and `AwaitResult` for details.
+One response can cover several transitions, and a change can leave the
+handler step unchanged. Even an identical summary can carry a new cursor,
+for example after inbox delivery. Before the new database format activates,
+unrelated commits can advance the cursor as well. The response describes
+state on a replica. It makes no promise of one notification per event or
+exactly-once processing by the caller.
+
+`POST /api/jobs/v1/wait` accepts `tenant_id`, `run_id`, an optional opaque
+`cursor` and optional integer `wait_ms`. With a cursor, the controller waits
+up to five seconds by default. A quiet timeout returns HTTP 200, the same
+cursor and `changed: false`. Use `job.WaitForChangeWithin(ctx, cursor, d)`
+for a server wait of 1–5000 whole milliseconds. Set the caller and HTTP
+deadlines to allow time for transport. Cancelling the call only releases
+the observer. It consumes no job lease or worker slot, renews no grant
+and writes no job state.
+
+| Response | Caller action |
+| --- | --- |
+| 400 | Check the cursor, tenant, run and duration. |
+| 404 | Check deployment, replication and retention. Never infer that work was absent. |
+| 409 | The recovery history changed. Reconcile against a fresh snapshot before adopting a new cursor. |
+| 429 | Apply the [retry guidance](#handling-http-429) for bounded admission. |
+| 503 | The replica can be behind the cursor or observation unavailable. Retain the cursor for a later read. |
+
+To use long waits internally for `Await`, `AwaitResult`, `AwaitReply` and
+`AwaitPaused`, attach or launch through `client.WithResumableWaits()`.
+It returns a copy. Existing handles keep their original behavior.
+These helpers keep the cursor only for the current call and fetch the
+requested detail when the observation permits it. Use `WaitForChange`
+directly to checkpoint cursors across restarts. Upgrade all controllers
+first. An error is returned without falling back to polling or replaying
+a mutation.
 
 ## Large terminal results
 

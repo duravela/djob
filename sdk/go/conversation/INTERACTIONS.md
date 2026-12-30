@@ -17,6 +17,7 @@ and reports what happened at the external system.
 | Follow a long operation | [operation/1](../handlers/OPERATIONS.md) | Submission receipt, provider ID, deadline and observations |
 | Coordinate limited resources | SetPhase, JobWait and JobWaitRelease | Pinned requirements, extra constraints and owned resource epochs |
 | Delegate | DependOn and Handover | A completion slot and the current controller subject |
+| Accept a provider notification | GrantOperationCallback, HintOperation and RevokeOperationCallback | One callback subject, operation ID and grant revision per run |
 | Limit cost and duration | [Inspect and manage grants](LIFECYCLE_API.md) | Pinned limits, next deadline, cumulative work and tenant usage |
 
 ## Start paused and hand off a report
@@ -87,7 +88,8 @@ the outcome until resume. There is no client-side check-then-subscribe race.
 | Identity | Checked at | What changes it |
 | --- | --- | --- |
 | Tenant and run ID | Every read and mutation | A purged run ID cannot be launched again |
-| Controller subject and revision | Replicated control change | Controlled launch, pause, resume, phase, dependency or handover |
+| Controller subject and revision | Replicated control change | Controlled launch, pause, resume, phase, dependency, handover, callback grant or revocation |
+| Operation callback subject, ID and grant revision | Replicated delivery of an empty reconciliation hint | Grant, replacement, revocation or handover |
 | Attempt, owner and lease | Every worker transition | Claim, renewal, expiry or attempt end |
 | Step | Checkpoint and action authorization | Committed handler decision |
 | Action sequence | Effect completion | New action authorization |
@@ -130,6 +132,18 @@ A signal checks the control revision and preserves it. Delivery and execution
 are separate observations. Conflicting bytes for a repeated event ID fail.
 An identical request can still return its original acknowledgement after
 a transfer. New commands by the former controller are refused.
+
+For a controlled, governed `operation/1` wait, a controller may name one
+tenant `operation_hint` subject using `GrantOperationCallback`. The control change
+is `{"expected_revision":"1","grant_callback":{"subject":"reports/callback","operation_id":"export-17"}}`.
+An authenticated callback adapter uses the resulting grant revision with
+[`HintOperation`](../handlers/OPERATIONS.md#delegating-an-operation-hint).
+The subject is a name, as for handover. Authentication and the tenant
+`operation_hint` role are checked on each delivery. This grant gives no read,
+signal, result, cancellation or control authority. To revoke, submit
+`{"expected_revision":"2","revoke_callback":true}` using the current
+control revision. Grant and revoke increment that revision. Handover
+also revokes the grant. Pause and resume preserve the grant revision.
 
 ## Pause, cancellation and recovery
 
@@ -301,10 +315,10 @@ share the Jobs receipt namespace. Reuse a request ID exclusively for
 one immutable mutation.
 
 Follow the [upgrade and recovery procedure](LIFECYCLES.md#upgrade-and-recovery)
-before resuming traffic. The first v30 run command activates format 23,
+before resuming traffic. The first v31 run command activates format 24,
 including ordinary launches and rejected commands that reach the state
-machine. The v27 control, v28 lifecycle and v29 recovery records remain
-readable. Worker protocol versions and the public Jobs protobuf schema
+machine. The v27 control, v28 lifecycle, v29 recovery and v30 coordination
+records remain readable. Worker protocol versions and the public Jobs protobuf schema
 are unchanged. Upgrade independent workers to enforce the final
 [submission deadline check](../handlers/OPERATIONS.md#recovery-timers-and-exclusion).
 

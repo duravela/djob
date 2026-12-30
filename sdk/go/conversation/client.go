@@ -86,6 +86,7 @@ func (e *APIError) Error() string {
 type Client struct {
 	base, tenant, token string
 	http                *http.Client
+	resumableWaits      bool
 }
 
 // NewClient binds a client to a tenant and HTTPS endpoint. Supply a client

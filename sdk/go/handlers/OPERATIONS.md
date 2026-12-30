@@ -42,7 +42,47 @@ func notify(ctx context.Context, h *conversation.Handle, req conversation.Reques
 }
 ```
 
-Reuse the full request and event identity when retrying a lost acknowledgement. The key correlates the hint with one operation in one tenant and run. The handler ignores callback data and queries the driver for the outcome. Authenticated callback ingress or the Jobs API can deliver the same event. A run with a designated controller accepts signals through the current controller and revision. Forward provider hints through that controller or rely on polling.
+Reuse the full request and event identity when retrying a lost acknowledgement. The key correlates the hint with one operation in one tenant and run. The handler ignores callback data and queries the driver for the outcome. Authenticated callback ingress or the Jobs API can deliver the same event. A run with a designated controller accepts ordinary signals only through the current controller and revision.
+
+### Delegating an operation hint
+
+A controller can go offline after delegating one controlled, lifecycle-governed `operation/1` run to a tenant `operation_hint` subject for notifications. The controller must first observe the operation wait. The replicated check matches the provider ID to the successful first `submit` receipt, pinned payload, pending report, checkpoint, key and absolute deadline. An unconfirmed submission, a lost session or an ID supplied solely by a worker or webhook cannot establish a grant. For legacy runs, [adopt a lifecycle](../conversation/LIFECYCLES.md#upgrade-and-recovery) first.
+
+For example, the controller sees revision 1 and provider ID `export-17` on run `report-42`. It submits the first change with a fresh request ID and timestamp.
+
+```go
+err := job.GrantOperationCallback(ctx, grantRequest, 1, "export-17", "reports/callback")
+```
+
+On success, the grant revision is 2. A reader can inspect `job.Interaction(ctx)` and its `Control.Callback` field. Give the adapter the tenant, run ID, operation ID and grant revision through a trusted channel. Keep tokens out of the run. Configure the adapter with a dedicated credential for the named subject. For example, the following entry belongs in the controller's `credentials` array. Replace the placeholder with a fresh API token on all controllers.
+
+```json
+{"tenant_id":"reports","subject":"reports/callback","role":"operation_hint","token":"<replace-with-provider-adapter-token>"}
+```
+
+The `operation_hint` role can only deliver delegated hints. The existing `callback` role can signal ordinary jobs and cannot use this endpoint. Keep those credentials separate. Authenticate provider notifications at the adapter and give each notification a stable event ID. The adapter can send a hint without reading the run or attaching a handle.
+
+```go
+err := adapter.HintOperation(ctx, notifyRequest, "report-42", "export-17", 2, "provider-event-8")
+```
+
+The same request over HTTPS uses the authenticated Jobs service.
+
+```http
+POST /api/jobs/v1/operation/hint
+Content-Type: application/json
+Authorization: Bearer <tenant-operation-hint-token>
+
+{"tenant_id":"reports","run_id":"report-42","operation_id":"export-17",
+ "grant_revision":"2","event_id":"provider-event-8",
+ "command":{"request_id":"notify-42-8","at":"2026-12-01T10:00:00Z"}}
+```
+
+Use a current timestamp on the first attempt. Only the authenticated subject for that tenant, operation and grant revision can deliver. The response acknowledges an `EVENT` reference. Reuse the complete request when retrying a lost response. The inbox deduplicates redelivery by `handlers.OperationHintID(operationID, eventID)` within the run, including across provider retries with new request IDs. A hint carries no payload, outcome, key or cancellation command. Even with remote cancellation enabled, the adapter can trigger only a read-only reconciliation. The original resource requirements, poll floor, callback ingress, inbox quota and lifecycle budgets still apply. A queued hint cannot extend any deadline, prove progress or replace a lost session.
+
+The grant survives pause, resume, controller disconnect and leader changes. While paused, delivery queues the event. Replacing the grant, calling `job.RevokeOperationCallback(ctx, revokeRequest, currentRevision)` or handing over control fences further deliveries under the old revision. Revocation preserves previously committed events and exact retry receipts. New events are refused once cancellation starts, the job terminates or the operation or lifecycle expires. Use polling or a fresh request after delegation if a notification arrives before the grant commits. An earlier committed refusal is immutable.
+
+### Requesting cancellation
 
 Remote cancellation requires an explicit policy. With `allow_cancel_signal`, **every authorized signal sender for the run** can request a remote cancellation. Keep it disabled if those principals should only trigger reads. Send an empty event with the reserved cancellation ID and the ordinary operation key.
 

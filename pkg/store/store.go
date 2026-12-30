@@ -115,6 +115,8 @@ type Store struct {
 	pendingReqs          map[string]*pendingRequest
 	pendingState         map[stateRequestKey]map[chan db.StateResult]struct{}
 	jobResourceChanges   chan struct{}
+	jobWatches           map[db.JobObservationKey]*jobWatch
+	jobWatchers          int
 	pendingSessions      map[[32]byte]map[chan db.ConsoleSessionResult]struct{}
 
 	// jobSubmitter abstracts the logic for submitting jobs to the Store,
@@ -251,6 +253,9 @@ func (jq *Store) Start() error {
 func (jq *Store) Stop() {
 	jq.shutdownOnce.Do(func() {
 		jq.stopOnce.Do(func() { close(jq.stopC) })
+		jq.mu.Lock()
+		jq.wakeAllJobs()
+		jq.mu.Unlock()
 		jq.wg.Wait()
 		if jq.jobSubmitter != nil {
 			jq.jobSubmitter.Close()
@@ -273,6 +278,7 @@ func (jq *Store) stopError() error {
 func (jq *Store) fail(err error) {
 	jq.mu.Lock()
 	jq.failure = err
+	jq.wakeAllJobs()
 	jq.mu.Unlock()
 	jq.stopOnce.Do(func() { close(jq.stopC) })
 }
@@ -378,6 +384,9 @@ func (jq *Store) applyCommand(c *commit.Commit) *db.ApplyCommandResult {
 
 	if jobResults.Error == nil {
 		jq.metrics.Commits.Inc()
+		for _, key := range jobResults.JobChanges {
+			jq.wakeJob(key)
+		}
 		if jq.jobResourceChanges != nil && releasedJobResource(jobResults.StateResults) {
 			close(jq.jobResourceChanges)
 			jq.jobResourceChanges = nil
@@ -519,6 +528,7 @@ func (jq *Store) loadSnapshot(snapshot []byte) error {
 	if err := jq.db.RestoreBytes(snapshot); err != nil {
 		return fmt.Errorf("restore failed: %w", err)
 	}
+	jq.wakeAllJobs()
 	return nil
 }
 
@@ -530,7 +540,11 @@ func (jq *Store) restoreRaftSnapshot(snapshot *commit.Snapshot) error {
 	if jq.db.LastAppliedIndex() >= snapshot.Index {
 		return nil
 	}
-	return jq.db.RestoreBytesAt(snapshot.Data, snapshot.Index)
+	if err := jq.db.RestoreBytesAt(snapshot.Data, snapshot.Index); err != nil {
+		return err
+	}
+	jq.wakeAllJobs()
+	return nil
 }
 
 func (jq *Store) LastAppliedIndex() uint64 {

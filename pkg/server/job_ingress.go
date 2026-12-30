@@ -87,6 +87,7 @@ type jobBucket struct {
 	key                jobIngressKey
 	requests, bytes    *rate.Limiter
 	active, concurrent int
+	waiting            int
 	idle               *list.Element
 	idleSince          time.Time
 }
@@ -99,8 +100,14 @@ func newJobBucket(k jobIngressKey, l JobIngressLimit) *jobBucket {
 	}
 }
 
-func (b *jobBucket) available(now time.Time, bytes int) bool {
-	return b.active < b.concurrent && b.requests.TokensAt(now) >= 1 && b.bytes.TokensAt(now) >= float64(bytes)
+// Waits share normal request and byte tokens. Their own concurrency
+// allowance keeps idle connections from occupying ordinary call slots.
+func (b *jobBucket) available(now time.Time, bytes int, wait bool) bool {
+	space := b.active < b.concurrent
+	if wait {
+		space = b.waiting < min(4096, 4*b.concurrent)
+	}
+	return space && b.requests.TokensAt(now) >= 1 && b.bytes.TokensAt(now) >= float64(bytes)
 }
 
 // Each table keeps an idle FIFO. Reuse a slot only when the old caller has
@@ -113,9 +120,9 @@ type jobTable struct {
 	maxKeys int
 }
 
-func (t *jobTable) candidate(k jobIngressKey, now time.Time, size int) *jobBucket {
+func (t *jobTable) candidate(k jobIngressKey, now time.Time, size int, wait bool) *jobBucket {
 	if b := t.keys[k]; b != nil {
-		if !b.available(now, size) {
+		if !b.available(now, size, wait) {
 			return nil
 		}
 		return b
@@ -134,7 +141,7 @@ func (t *jobTable) activate(b *jobBucket) {
 		t.idle.Remove(b.idle)
 		b.idle = nil
 	}
-	if b.active == 0 && t.keys[b.key] == nil {
+	if t.keys[b.key] == nil {
 		if len(t.keys) >= t.maxKeys {
 			old := t.idle.Remove(t.idle.Front()).(*jobBucket)
 			delete(t.keys, old.key)
@@ -143,9 +150,16 @@ func (t *jobTable) activate(b *jobBucket) {
 	}
 }
 
-func (t *jobTable) release(b *jobBucket, now time.Time) {
-	b.active--
-	if b.active == 0 {
+func (b *jobBucket) count(wait bool, delta int) {
+	if wait {
+		b.waiting += delta
+	} else {
+		b.active += delta
+	}
+}
+func (t *jobTable) release(b *jobBucket, now time.Time, wait bool) {
+	b.count(wait, -1)
+	if b.active == 0 && b.waiting == 0 {
 		b.idleSince = now
 		b.idle = t.idle.PushBack(b)
 	}
@@ -168,19 +182,22 @@ func newJobLane(c JobIngressConfig) *jobLane {
 // Preflight all scopes at one instant under the same lock. Refusing one
 // subject must not spend another subject's tenant or member capacity.
 func (l *jobLane) acquire(p *apiCredential, tenant string, size int) func() {
+	return l.acquireFor(p, tenant, size, false)
+}
+func (l *jobLane) acquireFor(p *apiCredential, tenant string, size int, wait bool) func() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
-	if !l.global.available(now, size) {
+	if !l.global.available(now, size, wait) {
 		return nil
 	}
-	subject := l.subjects.candidate(jobIngressKey{p.tenantID, p.subject}, now, size)
+	subject := l.subjects.candidate(jobIngressKey{p.tenantID, p.subject}, now, size, wait)
 	if subject == nil {
 		return nil
 	}
 	var account *jobBucket
 	if tenant != "" {
-		account = l.tenants.candidate(jobIngressKey{tenant: tenant}, now, size)
+		account = l.tenants.candidate(jobIngressKey{tenant: tenant}, now, size, wait)
 		if account == nil {
 			return nil
 		}
@@ -191,17 +208,42 @@ func (l *jobLane) acquire(p *apiCredential, tenant string, size int) func() {
 		if b != nil {
 			b.requests.AllowN(now, 1)
 			b.bytes.AllowN(now, size)
-			b.active++
+			b.count(wait, 1)
 		}
 	}
 	return func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		now := time.Now()
-		l.global.active--
-		l.subjects.release(subject, now)
+		l.global.count(wait, -1)
+		l.subjects.release(subject, now, wait)
 		if account != nil {
-			l.tenants.release(account, now)
+			l.tenants.release(account, now, wait)
+		}
+	}
+}
+
+// A registered waiter pins its two identity buckets. During each database
+// read it must also fit the ordinary concurrency limits. A broadcast cannot
+// cause more simultaneous reads than the same number of ordinary Get calls.
+// Request and byte tokens were already charged once on admission.
+func (l *jobLane) observationRead(p *apiCredential, tenant string) func() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	buckets := [3]*jobBucket{l.global, l.tenants.keys[jobIngressKey{tenant: tenant}], l.subjects.keys[jobIngressKey{p.tenantID, p.subject}]}
+	for _, b := range buckets {
+		if b == nil || b.waiting == 0 || b.active >= b.concurrent {
+			return nil
+		}
+	}
+	for _, b := range buckets {
+		b.active++
+	}
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		for _, b := range buckets {
+			b.active--
 		}
 	}
 }
@@ -253,6 +295,10 @@ func JobsHTTPHandler(next http.Handler) http.Handler {
 const jobIngressBusy = "job ingress limit reached; retry after one second"
 
 func (s *jobsServer) admitJob(ctx context.Context, p *apiCredential, tenant string, size int, recovery bool) (func(), error) {
+	return s.admitJobRequest(ctx, p, tenant, size, recovery, false)
+}
+
+func (s *jobsServer) admitJobRequest(ctx context.Context, p *apiCredential, tenant string, size int, recovery, wait bool) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, apiError(err)
 	}
@@ -267,14 +313,14 @@ func (s *jobsServer) admitJob(ctx context.Context, p *apiCredential, tenant stri
 	}
 	lane := s.ingress.ordinary
 	switch {
-	case p.role == APICallback:
+	case p.role == APICallback || p.role == APIOperationHint:
 		lane = s.ingress.callback
 	case recovery && p.role == APIOperator:
 		lane = s.ingress.recovery
 	case recovery:
 		lane = s.ingress.cancellation
 	}
-	if done := lane.acquire(p, tenant, size); done != nil {
+	if done := lane.acquireFor(p, tenant, size, wait); done != nil {
 		return done, nil
 	}
 	lane.refused.Add(1)

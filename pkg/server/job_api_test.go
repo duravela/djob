@@ -31,7 +31,7 @@ import (
 func genericCredentials() *APIAuthConfig {
 	cfg := apiCredentials()
 	for _, tenant := range []string{"alpha", "beta"} {
-		for _, role := range []APIRole{APIReader, APIWriter, APIOperator, APICallback, APIProducer} {
+		for _, role := range []APIRole{APIReader, APIWriter, APIOperator, APICallback, APIOperationHint, APIProducer} {
 			c := APICredential{Subject: tenant + "/" + string(role), TenantID: tenant, Role: role, Token: strings.Repeat(tenant+"-"+string(role)+"-", 4)}
 			if role == APIProducer {
 				c.SourceID = "meters"
@@ -98,7 +98,7 @@ func TestGenericMethodsAuthenticateAndLegacyMethodsRejectScopedCredentials(t *te
 	}
 	legacy, err := NewSchedulerServiceWithAuth(nil, *genericCredentials())
 	require.NoError(t, err)
-	for _, role := range []APIRole{APIReader, APIWriter, APIOperator, APICallback, APIProducer} {
+	for _, role := range []APIRole{APIReader, APIWriter, APIOperator, APICallback, APIOperationHint, APIProducer} {
 		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", "Bearer "+genericToken("alpha/"+string(role))))
 		for _, method := range old.Scheduler_ServiceDesc.Methods {
 			_, err := method.Handler(legacy, ctx, func(any) error { return nil }, nil)

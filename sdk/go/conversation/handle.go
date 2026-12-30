@@ -127,7 +127,7 @@ type Outcome struct {
 	Error      string
 }
 
-// AwaitResult polls summaries and reads only the outcome once terminal. Use it
+// AwaitResult waits for termination and reads only the outcome. Use it
 // when the combined record could exceed the Jobs API response limit. Check
 // Status before consuming Result. Cancelling ctx only stops the wait.
 func (h *Handle) AwaitResult(ctx context.Context) (Outcome, error) {
@@ -138,11 +138,19 @@ func (h *Handle) AwaitResult(ctx context.Context) (Outcome, error) {
 	return Outcome{ID: s.ID, Definition: s.Definition, Status: s.Status, Step: s.Step, Result: s.Result, Error: s.Error}, nil
 }
 
+// Only these summary fields are needed to decide whether to fetch a result.
+func (h *Handle) waitSummary(ctx context.Context, o *Observation) (Snapshot, error) {
+	if o == nil {
+		return h.Status(ctx)
+	}
+	return Snapshot{Run: Run{ID: o.RunID, Status: o.Status, Definition: o.Definition, ActionCount: o.ActionCount}, Step: o.Step, Summary: true}, nil
+}
+
 func (h *Handle) await(ctx context.Context, path string) (Snapshot, error) {
 	var minStep uint64
 	var pinned Definition
-	return poll(ctx, func() (Snapshot, bool, error) {
-		s, err := h.Status(ctx)
+	return waitUntil(ctx, h, func(o *Observation) (Snapshot, bool, error) {
+		s, err := h.waitSummary(ctx, o)
 		if err != nil {
 			return Snapshot{}, false, err
 		}
@@ -177,8 +185,8 @@ func (h *Handle) AwaitReply(ctx context.Context, turn uint64) (Reply, error) {
 	if turn == 0 {
 		return Reply{}, fmt.Errorf("positive action sequence required")
 	}
-	return poll(ctx, func() (Reply, bool, error) {
-		s, err := h.Status(ctx)
+	return waitUntil(ctx, h, func(o *Observation) (Reply, bool, error) {
+		s, err := h.waitSummary(ctx, o)
 		if err != nil {
 			return Reply{}, false, err
 		}
@@ -186,6 +194,9 @@ func (h *Handle) AwaitReply(ctx context.Context, turn uint64) (Reply, error) {
 			if s.Status.Terminal() {
 				return Reply{}, false, ErrNoReply
 			}
+			return Reply{}, false, nil
+		}
+		if o != nil && o.ActionCount == turn && o.PendingActionStatus == djob.EffectAuthorized {
 			return Reply{}, false, nil
 		}
 		r, err := h.client.Reply(ctx, h.runID, turn)
@@ -201,21 +212,6 @@ func (h *Handle) AwaitReply(ctx context.Context, turn uint64) (Reply, error) {
 			return Reply{}, false, fmt.Errorf("invalid action status %q", r.Status)
 		}
 	})
-}
-
-func poll[T any](ctx context.Context, read func() (T, bool, error)) (T, error) {
-	for {
-		value, done, err := read()
-		if err != nil || done {
-			return value, err
-		}
-		select {
-		case <-ctx.Done():
-			var zero T
-			return zero, ctx.Err()
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
 }
 
 // HistoryKind selects a Jobs v1 index. Only actions are sequence ordered.

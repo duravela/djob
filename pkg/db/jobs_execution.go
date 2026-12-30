@@ -512,19 +512,26 @@ func releaseJobResources(tx *bbolt.Tx, s *jobChanges, run *JobRun, at time.Time,
 }
 
 func signalJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c SignalJob, r *JobResult) error {
-	return deliverJobEvent(tx, s, at, c, r, false)
+	return deliverJobEvent(tx, s, at, c, r, nil)
 }
 
-func deliverJobEvent(tx *bbolt.Tx, s *jobChanges, at time.Time, c SignalJob, r *JobResult, controlled bool) error {
+// A controller or callback supplies the run it authorized in this transaction.
+// Ordinary signal senders must pass the unmanaged-run check here.
+func deliverJobEvent(tx *bbolt.Tx, s *jobChanges, at time.Time, c SignalJob, r *JobResult, run *JobRun) error {
 	if !validIdentity(c.EventID) || !validIdentity(c.Key) || len(c.Data) > 1<<20 {
 		return reject("invalid", "event identity, correlation key and data of at most 1 MiB are required")
 	}
-	run, err := readRecord[JobRun](tx, jobRunsBucket, jobKey(c.TenantID, c.RunID))
-	if err != nil {
-		return err
-	}
-	if !controlled && managedJob(run) {
-		return reject("resource_denied", "use the current controller and revision")
+	if run == nil {
+		var err error
+		run, err = readRecord[JobRun](tx, jobRunsBucket, jobKey(c.TenantID, c.RunID))
+		if err != nil {
+			return err
+		}
+		if managedJob(run) {
+			return reject("resource_denied", "use the current controller and revision")
+		}
+	} else if run.TenantID != c.TenantID || run.ID != c.RunID {
+		return reject("resource_denied", "event is outside the authorized run")
 	}
 	key := jobKey(c.TenantID, c.RunID, c.EventID)
 	if tx.Bucket(jobEventsBucket).Get([]byte(key)) != nil {

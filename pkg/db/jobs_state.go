@@ -37,6 +37,15 @@ var (
 
 func initializeJobState(tx *bbolt.Tx) error {
 	meta := tx.Bucket(metadataBucket)
+	if meta.Get(formatKey)[0] >= jobCallbackFormat {
+		applied, err := readAppliedIndex(tx)
+		if err != nil {
+			return err
+		}
+		if _, err := observationBaseline(tx, applied); err != nil {
+			return err
+		}
+	}
 	version := meta.Get(jobStateVersionKey)
 	if version != nil {
 		if !bytes.Equal(version, []byte{1}) {
@@ -249,7 +258,7 @@ func noJobChannelReservation(tx *bbolt.Tx, channel *CommunicationChannel) error 
 	return nil
 }
 
-func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, version uint32) error {
+func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, version uint32, observation *jobCommit) error {
 	c := command.Job.normalized()
 	s := jobChanges{}
 	r := &JobResult{}
@@ -481,6 +490,8 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		err = advanceJob(tx, &s, command, *c.Advance, r)
 	case c.CompleteAction != nil:
 		err = completeJobAction(tx, &s, command.At, *c.CompleteAction, r)
+	case c.OperationHint != nil:
+		err = hintOperation(tx, &s, command, *c.OperationHint, r)
 	case c.Signal != nil:
 		err = signalJob(tx, &s, command.At, *c.Signal, r)
 	case c.Cancel != nil:
@@ -503,6 +514,7 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 	if err := settleJobDependencies(tx, &s); err != nil {
 		return err
 	}
+	accountingOnly := len(s) == 0 || c.Renew != nil
 	if err := accountLifecycles(tx, &s, command, r); err != nil {
 		return err
 	}
@@ -516,6 +528,9 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		return err
 	}
 	if err := s.apply(tx); err != nil {
+		return err
+	}
+	if err := observation.observe(tx, s, accountingOnly); err != nil {
 		return err
 	}
 	result.Job = r
