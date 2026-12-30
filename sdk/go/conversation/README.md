@@ -34,7 +34,7 @@ supports resource-free jobs only.
 
 The definition restricts which operations a caller may select. A tenant writer
 can create definitions. The operator's binding and driver must independently
-constrain the target, allowed effects and input values. The existing tenant
+constrain the target, allowed effects and input values. For an ordinary launch, the existing tenant
 callback role can send **any** permitted command to a known run in that tenant,
 including an early finish. Keep that credential with trusted callers. A
 callback cannot read replies. A reader can inspect records and a writer can
@@ -114,4 +114,70 @@ waits yield and can resume on a different worker.
 
 Deploy the handler before launching this definition and retain its version
 while runs are outstanding. Existing Jobs v1 events, waits, action records
-and receipts carry all state. No storage migration or wire change is required.
+and receipts carry all state for an ordinary conversation. The optional
+[interactive controls](INTERACTIONS.md) have a separate activation and
+upgrade requirement. They include revision-checked handover and pause,
+explicit resource phases and durable child completion.
+
+## Reconnect to any provisioned job
+
+A handle addresses the tenant and run across worker changes. The controller
+stores the job's checkpoint, events, attempts and action records. A client
+can exit between any two calls. Store the tenant, run ID and outstanding
+mutation requests in the caller's own durable state. Authenticate again
+when reattaching. Access follows the new credential.
+
+```go
+// Launch a request-reply/1 definition whose correlation key is "completion".
+job, err := client.Launch(ctx, launchRequest, "report-42", "report", 1)
+if err != nil {
+    return err
+}
+submission, err := job.AwaitReply(ctx, 1)
+if err != nil {
+    return err
+}
+if submission.Status != djob.EffectSucceeded {
+    return fmt.Errorf("submission outcome %s", submission.Status)
+}
+// An authenticated application may deliver this after receiving a callback.
+return job.Signal(ctx, completionRequest, "provider-event-503", "completion", result)
+```
+
+A different process can retrieve the final result. A failed, cancelled or
+unknown job also ends the wait. Treat an unknown outcome as requiring
+reconciliation. Retry a read after transport failure or replica lag. Never
+infer a missing effect or launch a replacement from HTTP 404.
+
+```go
+job, err := client.Attach(ctx, "report-42")
+if err != nil {
+    return err
+}
+final, err := job.Await(ctx)
+if err != nil {
+    return err
+}
+if final.Status != djob.JobSucceeded {
+    return fmt.Errorf("run %s ended %s (%s)", job.ID(), final.Status, final.Error)
+}
+return consume(final.Result)
+```
+
+`Status` retrieves a summary. `Inspect` includes checkpoint and result bytes.
+`Await` polls summaries every 250 ms and fetches the full terminal record.
+`AwaitReply` waits for one action outcome and returns `ErrNoReply` if the run
+ends before authorizing that action. Both stop on API errors or caller context
+cancellation. Only an explicit `Cancel` requests job cancellation. A paused or
+waiting run can outlive any number of client deadlines.
+
+For history, call `job.History(ctx, conversation.Actions, 16, "")` and pass
+each nonempty `NextPageToken` to the next call. Use `conversation.Attempts`
+and `conversation.Events` for ownership and inbox records. Each page contains
+at most 32 entries. Tokens are scoped to one tenant, run and history kind.
+Pages are independent local reads. Only actions have sequence ordering.
+Retention and purge apply to these records.
+
+[The end-to-end test](../../../pkg/server/job_handles_test.go) exercises a
+dropped wait, reattachment under a reader credential, a callback, terminal
+results and paginated history.

@@ -79,6 +79,14 @@ The [integration test](pkg/server/job_conversation_test.go) uses the authenticat
 go test -race -count=1 -v ./pkg/server ./pkg/jobs -run '^TestConversation'
 ```
 
+## Leave a job running and come back to it
+
+A [persistent handle](sdk/go/conversation/README.md#reconnect-to-any-provisioned-job) identifies a run by tenant and ID. A caller can disconnect, inspect action and event history, request a pause, or wait for the final outcome from another process. A worker can also suspend a parent until another job finishes. The caller decides what to do next. Only a committed authorization lets a driver perform an action.
+
+For example, a service submits an export and receives HTTP 202. The [operation handler](sdk/go/handlers/OPERATIONS.md) records the provider ID. Hours later a callback wakes the job and the driver checks the actual result. A job that protects a selected device keeps its reservation by default. A handler that can safely start a new session can explicitly quiesce and release at a wait.
+
+The [interactive job guide](sdk/go/conversation/INTERACTIONS.md) covers controlled launch, pause and resume, resource phases, child completion, transfer between callers and recovery. **Upgrade every controller before enabling these controls.** Their first use activates Raft command version 27 and database format 20. Ordinary launches, waits and existing worker protocol versions remain supported.
+
 ## What survives a failure
 
 The action, the job and the resource each have their own state. The first two cases below are the reason I find that useful.
