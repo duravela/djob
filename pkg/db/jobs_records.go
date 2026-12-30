@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/gob"
 	"fmt"
+	"time"
 
 	"go.etcd.io/bbolt"
 )
@@ -77,6 +78,8 @@ type JobRecordEntry struct {
 	Cursor []byte
 }
 type JobRecordPage struct {
+	// RetryAt is a coalesced eligibility hint from worker discovery only.
+	RetryAt    time.Time
 	Entries    []JobRecordEntry
 	NextCursor []byte
 }

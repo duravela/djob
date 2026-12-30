@@ -16,6 +16,9 @@ func (c StateCommand) NeedsAdmission() bool {
 		return c.WorkerEnrollment.Action == "enroll" || c.WorkerEnrollment.Action == "rotate" || c.WorkerEnrollment.Action == "resume"
 	}
 	if j := c.Job; j != nil {
+		if j.SetRate != nil {
+			return true
+		}
 		if j.SetMaintenance != nil {
 			return !j.SetMaintenance.Hold
 		}

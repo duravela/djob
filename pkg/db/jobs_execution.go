@@ -134,6 +134,9 @@ func claimJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ClaimJob, r *JobR
 			resource.ChannelEpoch = channel.Epoch
 			s.put(channelsBucket, channel.ID, channel)
 		}
+		if err := resource.takeRate(lifecycleTime(cmd), false); err != nil {
+			return err
+		}
 		resource.Epoch++
 		resource.setReservations(append(resource.reservations(), JobResourceAllocation{
 			Epoch: resource.Epoch, State: ResourceOwned, TenantID: c.TenantID, RunID: c.RunID,
@@ -354,6 +357,9 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c AdvanceJob, r *
 	case JobDoAction:
 		if !validIdentity(c.Operation) || run.Binding == nil || run.ActionCount == math.MaxUint64 {
 			return reject("invalid", "action requires a semantic operation and a driver binding")
+		}
+		if err := chargeActionRates(tx, s, run, lifecycleTime(cmd)); err != nil {
+			return err
 		}
 		run.ActionCount++
 		action := &JobAction{TenantID: run.TenantID, RunID: run.ID, Sequence: run.ActionCount, AttemptID: run.AttemptID, Operation: c.Operation, Input: bytes.Clone(c.Input), Status: EffectAuthorized, AuthorizedAt: at}

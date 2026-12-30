@@ -22,6 +22,8 @@ const gates = {
   timer_due: ['Wake time reached', 'The clock has reached the wake time. Dispatch still requires a committed transition.'],
   resource_denied: ['Resource access missing', 'Inspect the tenant grant for each required resource.'],
   resource_maintenance: ['Maintenance hold', 'New reservations wait until a platform operator reopens the resource. Existing owners can drain.'],
+  resource_rate_claim: ['Claim rate limited', 'The shared claim budget has no permit yet. Check the observed eligibility time and the run deadline.'],
+  resource_rate_action: ['Action rate limited', 'The next external action must wait for a permit. Existing lease and lifecycle limits still apply.'],
   resource_blocked: ['Resource blocked', 'A platform operator must independently establish quiescence before clearing the block.'],
   resource_busy: ['Resource occupied', 'Another reservation must release the required resource before this job can claim it.'],
   gateway_busy: ['Gateway unavailable', 'A separate channel reservation prevents this claim. Inspect the gateway authority.'],
@@ -115,7 +117,7 @@ export const views = [
   ['Paused', r => r.status === 'paused' || r.pause_requested && !terminal(r)],
   ['Waiting', r => r.status === 'waiting'],
   ['No progress for 15m', (r, now) => !terminal(r) && progressAge(r, now) >= 900000],
-  ['Contention', r => r.gates.some(g => ['resource_denied','resource_blocked','resource_busy','resource_maintenance','gateway_busy','tenant_full','group_full','lifecycle_capacity'].includes(g))],
+  ['Contention', r => r.gates.some(g => ['resource_denied','resource_blocked','resource_busy','resource_maintenance','resource_rate_claim','resource_rate_action','gateway_busy','tenant_full','group_full','lifecycle_capacity'].includes(g))],
   ['Unresolved', r => r.status === 'unknown' || r.gates.includes('effect_unknown') || r.resources?.some(x => x.state === 'blocked' || x.blocked > 0)],
   ['Legacy', r => r.legacy],
 ];
@@ -165,7 +167,9 @@ function resourcePanel(r, identity) {
     }
     return `<tr><th scope="row">${name}</th><td>${x.granted ? 'Granted' : 'No grant'}</td>
       <td><span class="status ${e(x.state)}">${e(x.state)}</span>${x.gateway_busy ? ' · Gateway busy' : ''}${x.maintenance ? ' · Maintenance hold' : ''}
-      ${x.capacity ? `<small>${e(x.in_use || 0)} / ${e(x.capacity)} in use · ${e(x.blocked || 0)} blocked</small>` : ''}</td><td>${owner}</td></tr>`;
+      ${x.capacity ? `<small>${e(x.in_use || 0)} / ${e(x.capacity)} in use · ${e(x.blocked || 0)} blocked</small>` : ''}
+      ${x.claim_next_at ? `<small>Claim eligibility ${e(x.claim_next_at)}</small>` : ''}
+      ${x.action_next_at ? `<small>Action eligibility ${e(x.action_next_at)}</small>` : ''}</td><td>${owner}</td></tr>`;
   }).join('');
   return `<section class="diag-section"><h2>Resource ownership</h2>
     <div class="table-scroll"><table aria-label="Resource ownership"><thead><tr><th>Resource</th><th>Access</th><th>State</th><th>Reservation</th></tr></thead><tbody>${rows}</tbody></table></div>

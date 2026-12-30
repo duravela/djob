@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {canResolveRun, canResolveResource, buildRecoveryMutation, resourceAllocations,
-  canSetMaintenance, buildMaintenanceMutation, checkResourceAudit} from './recovery.js';
+  canConfigureResource, buildMaintenanceMutation, buildRateMutation, checkResourceAudit} from './recovery.js';
 
 const run = {reference: {kind: 'RUN', tenant_id: 'alpha', id: 'job'}, run: {id: 'job', status: 'unknown', step: '9007199254740993'}};
 const resource = {reference: {kind: 'RESOURCE', id: 'bus'}, resource: {spec: {id: 'bus'}, state: 'blocked', epoch: '18446744073709551615'}};
@@ -87,10 +87,10 @@ test('pool recovery requires an exact blocked epoch independent of the latest re
 });
 
 test('hold and reopen bind authenticated platform snapshots, require byte-bounded reasons and verify audit correspondence', () => {
-  assert.equal(canSetMaintenance(platform, pool), true);
-  for (const actor of [operator, {role: 'reader'}, {role: 'writer'}]) assert.equal(canSetMaintenance(actor, pool), false);
+  assert.equal(canConfigureResource(platform, pool), true);
+  for (const actor of [operator, {role: 'reader'}, {role: 'writer'}]) assert.equal(canConfigureResource(actor, pool), false);
   for (const revision of [undefined, '0', 1234, '18446744073709551615']) {
-    assert.equal(canSetMaintenance(platform, {...pool, resource: {...pool.resource, revision}}), false);
+    assert.equal(canConfigureResource(platform, {...pool, resource: {...pool.resource, revision}}), false);
   }
   for (const reason of [' ', '界'.repeat(1366)]) assert.throws(() => buildMaintenanceMutation(fields({reason}), pool));
   for (const maintenance of [undefined, {actor: 'platform', reason: 'Repair'}]) {
@@ -104,4 +104,45 @@ test('hold and reopen bind authenticated platform snapshots, require byte-bounde
       assert.throws(() => checkResourceAudit(pending, {...audit, ...patch}));
     }
   }
+});
+
+test('rate editor preserves nanoseconds, binds the observed resource revision and rejects invalid lanes', () => {
+  const valid = {claim_interval: '0.001000001', claim_burst: '1', action_interval: '86400', action_burst: '10000'};
+  const request = buildRateMutation(fields({...valid, expected_revision: '2', resource_id: 'wrong', reason: ' provider limit '}), pool);
+  assert.deepEqual(request, {set_rate: {resource_id: 'pool', expected_revision: pool.resource.revision, reason: 'provider limit',
+    policy: {claim_interval_ns: '1000001', claim_burst: 1, action_interval_ns: '86400000000000', action_burst: 10000}}});
+  const unchanged = {...pool, resource: {...pool.resource, rate: request.set_rate.policy}};
+  assert.throws(() => buildRateMutation(fields(valid), unchanged), /Change at least one/);
+  for (const patch of [{claim_interval: '0.000999999'}, {claim_interval: '1e-3'}, {claim_interval: '0.0010000001'},
+    {claim_burst: '10001'}, {claim_burst: '2.5'}, {action_interval: '86400.000000001'}, {action_interval: '0'}, {action_burst: '0'},
+    {action_interval: '-1'}, {action_interval: ''}, {reason: ' '}, {reason: '界'.repeat(1366)}]) {
+    assert.throws(() => buildRateMutation(fields({...valid, ...patch}), pool));
+  }
+  assert.throws(() => buildRateMutation(fields(valid), {...pool, resource: {...pool.resource, revision: 9007199254740992}}));
+  assert.throws(() => buildRateMutation(fields(valid), {...pool, reference: {...pool.reference, tenant_id: 'alpha'}}));
+});
+
+test('rate audits verify each reviewed lane, the revision and the explicit clear', () => {
+  const policy = {claim_interval_ns: '1000000', claim_burst: 3, action_interval_ns: '0', action_burst: 0};
+  const source = {...pool, resource: {...pool.resource, rate: policy}};
+  const audit = {actor: 'op', request_id: 'ticket', resource_id: 'pool', resource_revision: '9007199254740994', reason: 'scheduled'};
+  const request = {set_rate: {resource_id: 'pool', expected_revision: pool.resource.revision, policy, reason: audit.reason}};
+  const pending = {request, request_id: audit.request_id};
+  const set = {...audit, rate: policy, rate_operation: 'set'};
+  checkResourceAudit(pending, set);
+  const compact = {claim_interval_ns: '1000000', claim_burst: 3};
+  checkResourceAudit({...pending, request: {set_rate: {...request.set_rate, policy: compact}}}, set);
+  for (const key of Object.keys(policy)) {
+    assert.throws(() => checkResourceAudit(pending, {...set, rate: {...policy, [key]: '999'}}));
+  }
+  for (const patch of [{rate: null}, {rate_operation: 'clear'}, {resource_revision: '9007199254740993'}, {actor: ''}, {reason: 'wrong'}]) {
+    assert.throws(() => checkResourceAudit(pending, {...set, ...patch}));
+  }
+  const zeros = fields({claim_interval: '0', claim_burst: '0', action_interval: '0', action_burst: '0', reason: audit.reason});
+  assert.throws(() => buildRateMutation(zeros, pool));
+  const clear = {request_id: audit.request_id, request: buildRateMutation(zeros, source)};
+  assert.deepEqual(clear.request.set_rate.policy, {claim_interval_ns: '0', claim_burst: 0, action_interval_ns: '0', action_burst: 0});
+  checkResourceAudit(clear, {...audit, rate_operation: 'clear', rate: null});
+  assert.throws(() => checkResourceAudit(clear, set));
+  assert.throws(() => checkResourceAudit(clear, {...set, rate_operation: 'clear'}));
 });

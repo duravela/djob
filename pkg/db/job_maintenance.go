@@ -27,7 +27,7 @@ func setResourceMaintenance(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c Set
 	if (r.Maintenance != nil) == c.Hold {
 		return reject("invalid", "maintenance requires a change of state")
 	}
-	if cmd.At.Before(r.LastTransition) || cmd.At.Before(r.MaintenanceChangedAt) {
+	if cmd.At.Before(r.LastTransition) || cmd.At.Before(r.MaintenanceChangedAt) || cmd.At.Before(r.RateChangedAt) {
 		return reject("stale_time", "maintenance predates a resource transition")
 	}
 	op := "reopen"

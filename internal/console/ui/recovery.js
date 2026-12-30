@@ -1,4 +1,4 @@
-import {integer, encodeBytes} from './model.js';
+import {integer, encodeBytes, nanoseconds} from './model.js';
 
 function checkpoint(value, positive = false) {
   if (typeof value !== 'string') throw new Error('Reload the record to obtain an exact checkpoint.');
@@ -32,31 +32,57 @@ export function blockedAllocation(record, selectedEpoch) {
   }
   return matches[0];
 }
-function maintenanceSnapshot(record) {
+function resourceRevision(record) {
   const {reference, resource} = resourceSnapshot(record);
   const expected_revision = checkpoint(resource.revision, true);
   if (expected_revision === '18446744073709551615') throw new Error('The resource revision cannot advance.');
-  return {resource_id: reference.id, expected_revision, hold: !resource.maintenance};
+  return {resource_id: reference.id, expected_revision};
 }
-export function canSetMaintenance(identity, record) {
-  try { maintenanceSnapshot(record); return identity?.role === 'operator' && !identity.tenant_id; }
+export function canConfigureResource(identity, record) {
+  try { resourceRevision(record); return identity?.role === 'operator' && !identity.tenant_id; }
   catch { return false; }
 }
 export function buildMaintenanceMutation(fields, record) {
   const reason = String(fields.get('reason') ?? '').trim();
   if (!reason || new TextEncoder().encode(reason).length > 4096) throw new Error('Provide a maintenance reason within 4096 UTF-8 bytes.');
-  return {set_maintenance: {...maintenanceSnapshot(record), reason}};
+  return {set_maintenance: {...resourceRevision(record), hold: !record.resource.maintenance, reason}};
+}
+function ratePolicyMatches(actual, requested) {
+  return ['claim', 'action'].every(lane =>
+    actual?.[lane + '_interval_ns'] === (requested[lane + '_interval_ns'] ?? '0') &&
+    actual?.[lane + '_burst'] === (requested[lane + '_burst'] ?? 0));
+}
+export function buildRateMutation(fields, record) {
+  const reason = String(fields.get('reason') ?? '').trim();
+  if (!reason || new TextEncoder().encode(reason).length > 4096) throw new Error('Provide a rate change reason within 4096 UTF-8 bytes.');
+  const policy = {};
+  for (const lane of ['claim', 'action']) {
+    const interval = nanoseconds(String(fields.get(lane + '_interval') ?? '').trim(), false);
+    const burst = Number(integer(String(fields.get(lane + '_burst') ?? '').trim()));
+    if (interval === '0' ? burst !== 0 : BigInt(interval) < 1000000n || BigInt(interval) > 86400000000000n || burst < 1 || burst > 10000) {
+      throw new Error('For each limit use an interval of 0.001 to 86400 seconds and a burst of 1 to 10000. Use two zeros to disable it.');
+    }
+    policy[lane + '_interval_ns'] = interval;
+    policy[lane + '_burst'] = burst;
+  }
+  if (!policy.claim_burst && !policy.action_burst && !record?.resource?.rate) throw new Error('Enable a claim or action limit.');
+  if (ratePolicyMatches(record?.resource?.rate, policy)) throw new Error('Change at least one rate limit.');
+  return {set_rate: {...resourceRevision(record), policy, reason}};
 }
 export function checkResourceAudit(pending, audit) {
-  const {set_maintenance: change, resolve_resource: resolution} = pending.request;
-  const operation = change || resolution;
+  const {set_maintenance: change, resolve_resource: resolution, set_rate: rate} = pending.request;
+  const operation = change || resolution || rate;
   if (!operation) return;
-  if (!audit?.actor || audit.request_id !== pending.request_id || audit.resource_id !== operation.resource_id ||
-      audit.reason !== operation.reason || (change
-        ? audit.maintenance_operation !== (change.hold ? 'hold' : 'reopen') || audit.resource_revision !== (BigInt(checkpoint(change.expected_revision, true)) + 1n).toString()
-        : !audit.quiescent || audit.epoch !== resolution.expected_epoch)) {
-    throw new Error('Resource audit does not match the reviewed request.');
+  let valid = audit?.actor && audit.request_id === pending.request_id && audit.resource_id === operation.resource_id && audit.reason === operation.reason;
+  if (change || rate) valid &&= audit.resource_revision === (BigInt(checkpoint(operation.expected_revision, true)) + 1n).toString();
+  if (change) valid &&= audit.maintenance_operation === (change.hold ? 'hold' : 'reopen');
+  if (resolution) valid &&= audit.quiescent && audit.epoch === resolution.expected_epoch;
+  if (rate) {
+    const enabled = rate.policy.claim_burst || rate.policy.action_burst;
+    valid &&= enabled ? audit.rate_operation === 'set' && ratePolicyMatches(audit.rate, rate.policy)
+      : audit.rate_operation === 'clear' && !audit.rate;
   }
+  if (!valid) throw new Error('Resource audit does not match the reviewed request.');
 }
 export function canResolveRun(identity, record) {
   try {

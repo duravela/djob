@@ -166,6 +166,7 @@ func (d *JobDiagnostic) observeResource(tx *bbolt.Tx, run *JobRun, id string, no
 	}
 	r.State = res.State
 	r.Capacity, r.Maintenance = res.Spec.Capacity, res.Maintenance != nil
+	r.ClaimNextAt, r.ActionNextAt = res.ClaimNextAt, res.ActionNextAt
 	for _, a := range res.reservations() {
 		r.InUse++
 		if a.State == ResourceBlocked {
@@ -191,12 +192,17 @@ func (d *JobDiagnostic) observeResource(tx *bbolt.Tx, run *JobRun, id string, no
 		}
 	}
 	d.Resources = append(d.Resources, r)
+	if r.Held && now.Before(res.ActionNextAt) {
+		d.gate("resource_rate_action")
+	}
 	if run.Status == JobReady {
 		switch {
 		case !r.Granted:
 			d.gate("resource_denied")
 		case r.Maintenance:
 			d.gate("resource_maintenance")
+		case now.Before(res.ClaimNextAt):
+			d.gate("resource_rate_claim")
 		case !res.CanClaim() && r.Blocked > 0:
 			d.gate("resource_blocked")
 		case !res.CanClaim():

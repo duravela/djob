@@ -86,6 +86,7 @@ export function mutationTarget(request, tenant = '') {
   if (request.resolve_run) return {kind: 'RUN', tenant_id: scope, id: request.resolve_run.run_id};
   if (request.resolve_resource) return {kind: 'RESOURCE', tenant_id: '', id: request.resolve_resource.resource_id};
   if (request.set_maintenance) return {kind: 'RESOURCE', tenant_id: '', id: request.set_maintenance.resource_id};
+  if (request.set_rate) return {kind: 'RESOURCE', tenant_id: '', id: request.set_rate.resource_id};
   if (request.put_limits) return {kind: 'LIMITS', tenant_id: scope};
   if (request.put_configuration_limits) return {kind: 'CONFIGURATION_LIMITS', tenant_id: scope};
   if (request.put_tenant) return {kind: 'TENANT', tenant_id: scope};

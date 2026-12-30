@@ -83,6 +83,12 @@ type ResourceMaintenance struct {
 // JobResource stores the epoch high-water mark even after the last release.
 // Exclusive resources keep their original, flat owner representation.
 type JobResource struct {
+	Rate                 *ResourceRatePolicy `json:",omitempty"`
+	ClaimNextAt          time.Time           `json:",omitzero"`
+	ActionNextAt         time.Time           `json:",omitzero"`
+	ClaimFullAt          time.Time           `json:",omitzero"`
+	ActionFullAt         time.Time           `json:",omitzero"`
+	RateChangedAt        time.Time           `json:",omitzero"`
 	Spec                 ResourceSpec
 	Revision             uint64
 	Epoch                uint64
@@ -230,6 +236,8 @@ type ResolveJob struct {
 }
 
 type JobResolution struct {
+	RateOperation                                         string                   `json:",omitempty"`
+	Rate                                                  *ResourceRatePolicy      `json:",omitempty"`
 	MaintenanceOperation                                  string                   `json:",omitempty"`
 	ResourceRevision                                      uint64                   `json:",omitempty"`
 	LifecycleOperation                                    string                   `json:",omitempty"`
@@ -247,6 +255,7 @@ type JobResolution struct {
 // operations. Exactly one member is set. All identities and timestamps are
 // chosen before proposing to Raft.
 type JobCommand struct {
+	SetRate                      *SetResourceRate                 `json:",omitempty"`
 	OperationHint                *OperationHintJob                `json:",omitempty"`
 	Lifecycle                    *LifecycleJob                    `json:",omitempty"`
 	ExpireLifecycle              *ExpireJobLifecycle              `json:",omitempty"`
@@ -439,6 +448,7 @@ func (r *JobResult) clone() *JobResult {
 	if out.Resource != nil {
 		out.Resource.Allocations = append([]JobResourceAllocation(nil), r.Resource.Allocations...)
 		out.Resource.Maintenance = jobCopy(r.Resource.Maintenance)
+		out.Resource.Rate = jobCopy(r.Resource.Rate)
 	}
 	out.Grant = jobCopy(r.Grant)
 	out.Action = cloneJobAction(r.Action)

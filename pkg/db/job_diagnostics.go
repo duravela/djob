@@ -63,6 +63,8 @@ type JobDiagnostic struct {
 }
 
 type JobDiagnosticResource struct {
+	ClaimNextAt   time.Time     `json:"claim_next_at,omitzero"`
+	ActionNextAt  time.Time     `json:"action_next_at,omitzero"`
 	Capacity      uint32        `json:"capacity"`
 	InUse         uint32        `json:"in_use"`
 	Blocked       uint32        `json:"blocked"`

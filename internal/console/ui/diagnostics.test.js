@@ -130,3 +130,17 @@ test('maintenance and partly blocked capacity remain visible when a peer still o
   assert.match(html, /confirm physical quiescence/);
   assert.doesNotMatch(html, /#\/resources/);
 });
+
+test('both rate gates explain congestion without rounding the observed eligibility times', () => {
+  const page = snapshot(), run = page.runs[0];
+  Object.assign(run.resources[0], {claim_next_at: '2026-12-30T12:00:00.001000001Z', action_next_at: '2026-12-30T12:00:07.999999999Z'});
+  for (const [gate, title] of [['resource_rate_claim', /Claim rate limited/], ['resource_rate_action', /Action rate limited/]]) {
+    run.gates = [gate];
+    assert.ok(views.find(([label]) => label === 'Contention')[1](run, Date.parse(page.observed_at)));
+    assert.match(diagnosticList(page, operator), title);
+    const html = diagnosticDetail(page, operator);
+    assert.match(html, /Claim eligibility 2026-12-30T12:00:00\.001000001Z/);
+    assert.match(html, /Action eligibility 2026-12-30T12:00:07\.999999999Z/);
+    assert.doesNotMatch(html, /#\/resources/);
+  }
+});

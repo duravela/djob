@@ -53,4 +53,4 @@ A blocked resource still needs a separate platform decision. Open **Resources** 
 
 ## Rollout
 
-Update all controllers, recovery tools and console instances together. Reading diagnostics does not change the database format. Pool and maintenance commands can activate format 25. Follow the [coordinated upgrade procedure](../../sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery).
+Update all controllers, recovery tools and console instances together. Reading diagnostics does not change the database format. Pool and maintenance commands can activate format 25. [Resource rates](../../pkg/server/RESOURCE_RATES.md) can activate format 26. Check both the claim and action eligibility times when a resource has spare capacity. Only platform operators can edit the rate or clear it in Resources. Follow the [coordinated upgrade procedure](../../sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery).

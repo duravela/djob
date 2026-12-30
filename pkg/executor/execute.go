@@ -67,7 +67,10 @@ func (e *Executor) execute(t task) (result Result, err error) {
 		if errors.As(err, &rejection) && rejection.Code == "start_deadline_expired" {
 			return e.expireQueued(run)
 		}
-		if !errors.As(err, &rejection) || (rejection.Code != "run_unavailable" && rejection.Code != "not_found") {
+		// A throttled claim leaves the channel owner and ready run intact.
+		// Discovery may have raced a policy change or another consumer.
+		if !errors.As(err, &rejection) || (rejection.Code != "run_unavailable" && rejection.Code != "not_found" &&
+			rejection.Code != "resource_rate_claim" && rejection.Code != "resource_rate_action") {
 			e.fail(errors.Join(ErrOwnershipLost, err))
 		}
 		return result, err

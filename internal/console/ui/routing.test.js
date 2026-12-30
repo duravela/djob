@@ -65,6 +65,7 @@ test('uncertain writes expose only a read target and preserve their exact envelo
     ['resolve_run', {run_id: 'unknown'}, {kind: 'RUN', tenant_id: 'alpha', id: 'unknown'}],
     ['resolve_resource', {resource_id: 'bus'}, {kind: 'RESOURCE', tenant_id: '', id: 'bus'}],
     ['set_maintenance', {resource_id: 'bus', hold: true}, {kind: 'RESOURCE', tenant_id: '', id: 'bus'}],
+    ['set_rate', {resource_id: 'bus'}, {kind: 'RESOURCE', tenant_id: '', id: 'bus'}],
     ['put_resource', {spec: {id: 'bus'}}, {kind: 'RESOURCE', tenant_id: '', id: 'bus'}],
     ['put_tenant', {}, {kind: 'TENANT', tenant_id: 'alpha'}],
     ['put_limits', {limits: {}}, {kind: 'LIMITS', tenant_id: 'alpha'}],

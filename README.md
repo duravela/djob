@@ -101,7 +101,9 @@ The [three-controller test](pkg/server/job_offline_test.go) disconnects the call
 
 Use [AwaitResult](sdk/go/conversation/README.md#large-terminal-results) for large terminal payloads. The SDK exposes temporary [retry hints](sdk/go/conversation/README.md#handling-http-429) without retrying mutations. The dispatcher skips occupied devices and the engine [records why a grant expired](sdk/go/conversation/LIFECYCLES.md#expiry-diagnostics). Full receipts remain available after primary cleanup unless an operator explicitly compacts them or enables [automatic receipt retention](pkg/scheduler/RECEIPT_RETENTION.md).
 
-**Upgrade all controllers before resuming job traffic.** Run commands can activate database format 24 (v31). A capacity request above one or a maintenance command can activate format 25 (v32), even on rejection. Upgrade independent workers to enforce operation deadlines through driver setup. Ungoverned runs remain outside lifecycle accounting until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
+Set [durable resource rates](pkg/server/RESOURCE_RATES.md) to limit new claims and action authorizations independently across tenants. Each admission spends credit atomically on every required resource. Limits survive restarts and leader changes.
+
+**Upgrade all controllers before resuming job traffic.** Run commands can activate database format 24 (v31). A capacity request above one or a maintenance command can activate format 25 (v32), even on rejection. Rate changes can activate format 26 (v33) on the same terms. Upgrade independent workers to enforce operation deadlines through driver setup. Ungoverned runs remain outside lifecycle accounting until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
 
 ## What survives a failure
 

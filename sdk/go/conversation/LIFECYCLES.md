@@ -37,7 +37,7 @@ roles and audit lookup. A job writer cannot change its own limits.
 
 ## Default budgets
 
-These are the v28 through v32 [defaults](../lifecycle.go). A platform operator can
+These are the v28 through v33 [defaults](../lifecycle.go). A platform operator can
 replace the complete policy. Individual limits are pinned at launch.
 Tenant ceilings apply to subsequent growth immediately. A lower ceiling
 does not evict an owner or erase a receipt.
@@ -281,7 +281,9 @@ under quota pressure and leaves prior notifications intact.
    activates database format 24 even on rejection. Ordinary launches,
    renewals, purges and scheduled work can activate it. A replicated
    [pool or maintenance command](../../../pkg/server/RESOURCE_CAPACITY.md)
-   activates format 25 (v32), even on rejection or receipt replay. This
+   activates format 25 (v32), even on rejection or receipt replay. A
+   [resource rate change](../../../pkg/server/RESOURCE_RATES.md) likewise
+   activates format 26 (v33). This
    preserves the original observation baseline for v31 runs. Update the
    console and strict JSON clients for the additive resource fields. Older binaries must
    stay off activated data. Upgrade independent workers as well for the

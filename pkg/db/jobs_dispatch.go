@@ -82,7 +82,7 @@ func (q *DB) ListDispatchJobs(after []byte, limit int, skipTenants []string) (Jo
 				}
 			}
 			if eligible {
-				eligible, err = dispatchResourcesAvailable(tx, run, observed)
+				eligible, err = dispatchResourcesAvailable(tx, run, observed, &page.RetryAt)
 				if err != nil {
 					return err
 				}
@@ -126,7 +126,8 @@ func lifecycleDispatchCapacity(tx *bbolt.Tx, run *JobRun) (bool, error) {
 // The ready index includes jobs waiting for a shared device. Check grants,
 // resources and their underlying gateway in this same read transaction.
 // Nothing is reserved here. claimJob repeats every authoritative check.
-func dispatchResourcesAvailable(tx *bbolt.Tx, run *JobRun, observed time.Time) (bool, error) {
+func dispatchResourcesAvailable(tx *bbolt.Tx, run *JobRun, observed time.Time, retryAt *time.Time) (bool, error) {
+	var eligibleAt time.Time
 	for _, id := range run.Resources {
 		resource, err := grantedJobResource(tx, run.TenantID, id)
 		if err != nil {
@@ -139,6 +140,7 @@ func dispatchResourcesAvailable(tx *bbolt.Tx, run *JobRun, observed time.Time) (
 		if !resource.CanClaim() || observed.Before(resource.LastTransition) || observed.Before(resource.MaintenanceChangedAt) {
 			return false, nil
 		}
+		eligibleAt = later(eligibleAt, resource.ClaimNextAt)
 		if id := resource.Spec.ChannelID; id != "" {
 			channel, err := readRecord[CommunicationChannel](tx, channelsBucket, id)
 			if err != nil {
@@ -148,6 +150,14 @@ func dispatchResourcesAvailable(tx *bbolt.Tx, run *JobRun, observed time.Time) (
 				return false, nil
 			}
 		}
+	}
+	// All required lanes must allow this run. Wake the dispatcher for
+	// the earliest eligible run across the bounded page.
+	if observed.Before(eligibleAt) {
+		if retryAt.IsZero() || eligibleAt.Before(*retryAt) {
+			*retryAt = eligibleAt
+		}
+		return false, nil
 	}
 	return true, nil
 }

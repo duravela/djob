@@ -294,3 +294,53 @@ test('mixed pool recovery selects one exact blocked epoch and rejects stale evid
   await expect(dialog.getByRole('heading', {name: 'Request rejected'})).toBeVisible();
   expect(JSON.parse(await dialog.locator('pre').first().innerText())).toEqual(envelope);
 });
+
+test('platform reviews, inspects and clears independent rate limits on a real resource', async ({page}) => {
+  const id = 'recovery-rate';
+  const dialog = page.getByRole('dialog');
+  const click = name => page.getByRole('button', {name, exact: true}).click();
+  const open = () => page.getByRole('link', {name: id, exact: true}).click();
+  const field = name => dialog.getByLabel(name, {exact: true});
+  const edit = async (clear) => {
+    await click('Edit rate limits');
+    await expect(field('Claim interval (seconds)')).toHaveValue(clear ? '0.001000001' : '0');
+    await expect(field('Action burst')).toHaveValue(clear ? '7' : '0');
+    const reason = clear ? 'Release limits after migration' : 'Protect the upstream service';
+    await field('Rate change reason').fill(reason);
+    await field('Claim interval (seconds)').fill(clear ? '0' : '0.001000001');
+    await click('Review request');
+    await expect(page.getByText('For each limit use an interval', {exact: false})).toBeVisible();
+    await field('Claim burst').fill(clear ? '0' : '3');
+    await field('Action interval (seconds)').fill(clear ? '0' : '86400');
+    await field('Action burst').fill(clear ? '0' : '7');
+    await click('Review request');
+    await expect(dialog.getByRole('heading', {name: 'Review changes', exact: true})).toBeVisible();
+    const q = JSON.parse(await dialog.locator('pre').first().innerText());
+    expect(q.tenant_id).toBeUndefined();
+    expect(q.set_rate).toEqual({resource_id: id, expected_revision: clear ? '2' : '1', reason, policy: {
+      claim_interval_ns: clear ? '0' : '1000001', claim_burst: clear ? 0 : 3,
+      action_interval_ns: clear ? '0' : '86400000000000', action_burst: clear ? 0 : 7
+    }});
+    await click('Confirm and submit');
+    await expect(dialog.getByRole('heading', {name: 'Change confirmed', exact: true})).toBeVisible();
+    await click('Inspect rate audit');
+    await expect(dialog).toContainText(clear ? 'Rate policy cleared at revision 3.' : 'Rate policy set at revision 2.');
+    await expect(dialog.getByText('console/platform', {exact: true})).toBeVisible();
+    await click('Back to review');
+    await click('Done');
+    await expect(dialog).not.toBeVisible();
+  };
+  await mutate(page, id + '-create', 'put_resource', {spec: {id, capacity: 3, duplex: 'none'}});
+  await page.goto('/#/resources?tenant=alpha');
+  await page.getByLabel('API credential', {exact: true}).fill(process.env.DJOB_CONSOLE_PLATFORM_TOKEN);
+  await click('Sign in');
+  await open();
+  await edit(false);
+  await open();
+  await expect(dialog).toContainText('1 per 0.001000001 s · burst 3');
+  await expect(dialog).toContainText('1 per 86400 s · burst 7');
+  await edit(true);
+  await open();
+  await expect(dialog).toContainText('Claim rateOff');
+  await expect(dialog).toContainText('Action rateOff');
+});

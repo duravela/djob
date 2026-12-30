@@ -70,7 +70,7 @@ func supportedMutation(q *jp.MutationRequest) bool {
 		*jp.MutationRequest_PutBinding, *jp.MutationRequest_PutResource, *jp.MutationRequest_PutGrant,
 		*jp.MutationRequest_Launch, *jp.MutationRequest_Cancel, *jp.MutationRequest_PutTrigger,
 		*jp.MutationRequest_PauseTrigger, *jp.MutationRequest_PutLimits, *jp.MutationRequest_PutConfigurationLimits,
-		*jp.MutationRequest_ResolveRun, *jp.MutationRequest_ResolveResource, *jp.MutationRequest_SetMaintenance, *jp.MutationRequest_Purge:
+		*jp.MutationRequest_ResolveRun, *jp.MutationRequest_ResolveResource, *jp.MutationRequest_SetMaintenance, *jp.MutationRequest_SetRate, *jp.MutationRequest_Purge:
 		return true
 	default:
 		return false
@@ -164,7 +164,7 @@ func mutationAcknowledgementMatches(q *jp.MutationRequest, ack *jp.MutationRespo
 		kind, id, revisioned = jp.Kind_RUN, op.Launch.GetRunId(), false
 	case *jp.MutationRequest_Cancel:
 		kind, id, revisioned = jp.Kind_RUN, op.Cancel.GetRunId(), false
-	case *jp.MutationRequest_ResolveRun, *jp.MutationRequest_ResolveResource, *jp.MutationRequest_SetMaintenance, *jp.MutationRequest_Purge:
+	case *jp.MutationRequest_ResolveRun, *jp.MutationRequest_ResolveResource, *jp.MutationRequest_SetMaintenance, *jp.MutationRequest_SetRate, *jp.MutationRequest_Purge:
 		return recoveryAcknowledgementMatches(q, ack)
 	default:
 		return false

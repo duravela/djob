@@ -114,7 +114,7 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 	}
 	d.cursor = page.NextCursor
 	opened, submitted := false, 0
-	held := make(map[string]bool)
+	deferred := make(map[string]bool)
 	var failures []error
 	for _, run := range page.Runs {
 		if err := ctx.Err(); err != nil {
@@ -127,7 +127,7 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 		_, pending := d.pending[run.ID]
 		worker := d.workers[run.ChannelID]
 		d.mu.Unlock()
-		if pending || held[run.ChannelID] {
+		if pending || deferred[run.ChannelID] {
 			continue
 		}
 		// Discovery scans rotate across pages for fairness. Selection always uses
@@ -160,14 +160,17 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 		// spending this tick's opening or evicting an unrelated worker. An
 		// expired owner still needs the executor's blocking transition.
 		// Acquire and Claim recheck the hold in the replicated transaction.
+		// A legacy claim also spends one claim and one action unit together.
 		if !expiring {
 			resource, err := d.linkedResource(run.ChannelID)
 			if err != nil {
 				failures = append(failures, err)
 				continue
 			}
-			if resource != nil && (resource.Maintenance != nil || time.Now().Before(resource.MaintenanceChangedAt)) {
-				held[run.ChannelID] = true
+			now := time.Now()
+			if resource != nil && (resource.Maintenance != nil || now.Before(resource.MaintenanceChangedAt) ||
+				now.Before(resource.ClaimNextAt) || now.Before(resource.ActionNextAt)) {
+				deferred[run.ChannelID] = true
 				continue
 			}
 		}

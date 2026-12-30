@@ -435,6 +435,7 @@ func (c StateCommand) Fingerprint() ([32]byte, error) {
 }
 
 type CommandRejection struct {
+	RetryAt time.Time `json:",omitzero"`
 	Code    string
 	Message string
 }
@@ -519,6 +520,9 @@ func (c StateCommand) CommandVersion() uint32 {
 // A field that was unavailable to an older writer still raises the minimum.
 func (c StateCommand) versionForEnvelope(envelope uint32) uint32 {
 	if j := c.Job; j != nil {
+		if j.SetRate != nil {
+			return JobRateCommandVersion
+		}
 		// Earlier writers could propose a capacity above one, but always
 		// rejected it. Replay that decision even on an upgraded database.
 		if j.SetMaintenance != nil || envelope >= JobCapacityCommandVersion && j.PutResource != nil && j.PutResource.Spec.Capacity > 1 {

@@ -550,6 +550,13 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 				case "poll_too_soon":
 					e.waitForChange(run, time.Time{})
 					continue
+				case "resource_rate_action":
+					// The attempted checkpoint and inbox consumption rolled
+					// back. Keep the same attempt, driver and lease. The next
+					// evaluation rechecks cancellation, pause and deadlines.
+					deferred = deferredPoll{step: run.Step, eventID: eventID, until: rejection.RetryAt}
+					e.waitForChange(run, rejection.RetryAt)
+					continue
 				}
 			}
 			return Result{Run: run}, err

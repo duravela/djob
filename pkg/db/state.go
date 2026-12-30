@@ -43,11 +43,13 @@ const (
 	JobCoordinationCommandVersion            uint32 = 30
 	JobCallbackCommandVersion                uint32 = 31
 	JobCapacityCommandVersion                uint32 = 32
-	CurrentCommandVersion                           = JobCapacityCommandVersion
+	JobRateCommandVersion                    uint32 = 33
+	CurrentCommandVersion                           = JobRateCommandVersion
 	jobCoordinationFormat                    byte   = 23 // Controller-timed resume and isolated lifecycle accounting.
 	jobCallbackFormat                        byte   = 24 // Scoped operation hints and durable change cursors.
 	jobCapacityFormat                        byte   = 25 // Pooled allocations and independent maintenance holds.
-	CurrentDatabaseFormat                           = jobCapacityFormat
+	jobRateFormat                            byte   = 26 // Replicated resource claim and action budgets.
+	CurrentDatabaseFormat                           = jobRateFormat
 )
 
 var (

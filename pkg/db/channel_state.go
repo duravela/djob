@@ -162,6 +162,9 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32, obser
 			if version >= JobCapacityCommandVersion {
 				required = jobCapacityFormat
 			}
+			if version >= JobRateCommandVersion {
+				required = jobRateFormat
+			}
 			// Format 19 requires this bucket even for installations with no sessions.
 			if tx.Bucket(metadataBucket).Get(formatKey)[0] < 19 {
 				if _, err := tx.CreateBucketIfNotExists(oidcLogoutBucket); err != nil {
@@ -686,6 +689,11 @@ func transitionState(tx *bbolt.Tx, command StateCommand, result *StateResult) er
 			run.ReadySince = command.At
 		}
 		if err := checkRunCapacity(tx, *run); err != nil {
+			return err
+		}
+	}
+	if command.Claim != nil {
+		if err := chargeGatewayClaim(tx, command); err != nil {
 			return err
 		}
 	}

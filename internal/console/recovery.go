@@ -4,6 +4,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/duravela/djob/pkg/db"
@@ -52,6 +53,21 @@ func validateRecoveryPreparation(q *jp.MutationRequest, identity Identity) (int,
 			return http.StatusBadRequest, "provide a global resource and valid capacity; duplex and channel-linked resources require capacity one"
 		}
 	}
+	if x := q.GetSetRate(); x != nil {
+		if identity.Role != "operator" || identity.TenantID != "" {
+			return http.StatusForbidden, "resource rate changes require a platform operator"
+		}
+		if q.TenantId != "" || !validID(x.ResourceId) || x.ExpectedRevision == 0 || x.ExpectedRevision == math.MaxUint64 || !validReason(x.Reason) || !x.Policy.Explicit() {
+			return http.StatusBadRequest, "provide a global resource, exact revision, explicit rate policy and a reason within 4096 UTF-8 bytes"
+		}
+		p := db.ResourceRatePolicy{
+			ClaimInterval: time.Duration(x.Policy.GetClaimIntervalNs()), ClaimBurst: x.Policy.GetClaimBurst(),
+			ActionInterval: time.Duration(x.Policy.GetActionIntervalNs()), ActionBurst: x.Policy.GetActionBurst(),
+		}
+		if !p.Valid() {
+			return http.StatusBadRequest, "each rate needs a 1 ms to 24 h interval and burst of 1 to 10000, or two zeros"
+		}
+	}
 	if m := q.GetSetMaintenance(); m != nil {
 		if identity.Role != "operator" || identity.TenantID != "" {
 			return http.StatusForbidden, "resource maintenance requires a platform operator"
@@ -78,6 +94,14 @@ func recoveryAcknowledgementMatches(q *jp.MutationRequest, ack *jp.MutationRespo
 
 	if run := q.GetResolveRun(); run != nil {
 		return ack.Reference != nil && ack.Reference.Kind == jp.Kind_RUN && ack.Reference.TenantId == q.TenantId && ack.Reference.Id == run.RunId && run.ExpectedStep < math.MaxUint64 && ack.Step == run.ExpectedStep+1 && ack.Status == run.Status
+	}
+	if x := q.GetSetRate(); x != nil {
+		want := "rate_set"
+		if x.Policy.GetClaimBurst() == 0 && x.Policy.GetActionBurst() == 0 {
+			want = "rate_cleared"
+		}
+		return ack.Reference != nil && ack.Reference.Kind == jp.Kind_RESOURCE && ack.Reference.TenantId == "" && ack.Reference.Id == x.ResourceId &&
+			x.Policy.Explicit() && x.ExpectedRevision > 0 && x.ExpectedRevision < math.MaxUint64 && ack.Revision == x.ExpectedRevision+1 && ack.Status == want
 	}
 	if m := q.GetSetMaintenance(); m != nil {
 		want := "reopened"

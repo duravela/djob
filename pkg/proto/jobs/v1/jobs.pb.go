@@ -707,6 +707,10 @@ type Resource struct {
 	Allocations          []*ResourceAllocation  `protobuf:"bytes,12,rep,name=allocations,proto3" json:"allocations,omitempty"`                                                 // Live and blocked, including exclusive.
 	Maintenance          *ResourceMaintenance   `protobuf:"bytes,13,opt,name=maintenance,proto3" json:"maintenance,omitempty"`                                                 // Present while admissions are held.
 	MaintenanceChangedAt *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=maintenance_changed_at,json=maintenanceChangedAt,proto3" json:"maintenance_changed_at,omitempty"` // Last hold or reopen.
+	Rate                 *ResourceRatePolicy    `protobuf:"bytes,15,opt,name=rate,proto3" json:"rate,omitempty"`                                                               // Absent if no lanes are limited.
+	ClaimNextAt          *timestamppb.Timestamp `protobuf:"bytes,16,opt,name=claim_next_at,json=claimNextAt,proto3" json:"claim_next_at,omitempty"`                            // Observed eligibility, never a permit.
+	ActionNextAt         *timestamppb.Timestamp `protobuf:"bytes,17,opt,name=action_next_at,json=actionNextAt,proto3" json:"action_next_at,omitempty"`
+	RateChangedAt        *timestamppb.Timestamp `protobuf:"bytes,18,opt,name=rate_changed_at,json=rateChangedAt,proto3" json:"rate_changed_at,omitempty"` // Last policy set or clear.
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -835,6 +839,34 @@ func (x *Resource) GetMaintenance() *ResourceMaintenance {
 func (x *Resource) GetMaintenanceChangedAt() *timestamppb.Timestamp {
 	if x != nil {
 		return x.MaintenanceChangedAt
+	}
+	return nil
+}
+
+func (x *Resource) GetRate() *ResourceRatePolicy {
+	if x != nil {
+		return x.Rate
+	}
+	return nil
+}
+
+func (x *Resource) GetClaimNextAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ClaimNextAt
+	}
+	return nil
+}
+
+func (x *Resource) GetActionNextAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ActionNextAt
+	}
+	return nil
+}
+
+func (x *Resource) GetRateChangedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.RateChangedAt
 	}
 	return nil
 }
@@ -1481,6 +1513,8 @@ type Resolution struct {
 	At                   *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=at,proto3" json:"at,omitempty"`
 	MaintenanceOperation string                 `protobuf:"bytes,11,opt,name=maintenance_operation,json=maintenanceOperation,proto3" json:"maintenance_operation,omitempty"`
 	ResourceRevision     uint64                 `protobuf:"varint,12,opt,name=resource_revision,json=resourceRevision,proto3" json:"resource_revision,omitempty"`
+	RateOperation        string                 `protobuf:"bytes,13,opt,name=rate_operation,json=rateOperation,proto3" json:"rate_operation,omitempty"` // set or clear.
+	Rate                 *ResourceRatePolicy    `protobuf:"bytes,14,opt,name=rate,proto3" json:"rate,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -1597,6 +1631,20 @@ func (x *Resolution) GetResourceRevision() uint64 {
 		return x.ResourceRevision
 	}
 	return 0
+}
+
+func (x *Resolution) GetRateOperation() string {
+	if x != nil {
+		return x.RateOperation
+	}
+	return ""
+}
+
+func (x *Resolution) GetRate() *ResourceRatePolicy {
+	if x != nil {
+		return x.Rate
+	}
+	return nil
 }
 
 // Durations use integer nanoseconds, within Go's signed duration range.
@@ -4658,6 +4706,7 @@ type MutationRequest struct {
 	// Types that are valid to be assigned to Operation:
 	//
 	//	*MutationRequest_SetMaintenance
+	//	*MutationRequest_SetRate
 	//	*MutationRequest_RetireConfiguration
 	//	*MutationRequest_RetireTrigger
 	//	*MutationRequest_CompactConfigurationReceipts
@@ -4740,6 +4789,15 @@ func (x *MutationRequest) GetSetMaintenance() *SetResourceMaintenance {
 	if x != nil {
 		if x, ok := x.Operation.(*MutationRequest_SetMaintenance); ok {
 			return x.SetMaintenance
+		}
+	}
+	return nil
+}
+
+func (x *MutationRequest) GetSetRate() *SetResourceRate {
+	if x != nil {
+		if x, ok := x.Operation.(*MutationRequest_SetRate); ok {
+			return x.SetRate
 		}
 	}
 	return nil
@@ -4951,6 +5009,10 @@ type MutationRequest_SetMaintenance struct {
 	SetMaintenance *SetResourceMaintenance `protobuf:"bytes,25,opt,name=set_maintenance,json=setMaintenance,proto3,oneof"`
 }
 
+type MutationRequest_SetRate struct {
+	SetRate *SetResourceRate `protobuf:"bytes,26,opt,name=set_rate,json=setRate,proto3,oneof"`
+}
+
 type MutationRequest_RetireConfiguration struct {
 	RetireConfiguration *RetireConfiguration `protobuf:"bytes,24,opt,name=retire_configuration,json=retireConfiguration,proto3,oneof"`
 }
@@ -5041,6 +5103,8 @@ type MutationRequest_CompactReceipts struct {
 
 func (*MutationRequest_SetMaintenance) isMutationRequest_Operation() {}
 
+func (*MutationRequest_SetRate) isMutationRequest_Operation() {}
+
 func (*MutationRequest_RetireConfiguration) isMutationRequest_Operation() {}
 
 func (*MutationRequest_RetireTrigger) isMutationRequest_Operation() {}
@@ -5088,6 +5152,7 @@ func (*MutationRequest_CompactReceipts) isMutationRequest_Operation() {}
 // The acknowledgement deliberately contains no job input, binding, or results.
 // Callback-only credentials therefore cannot use signal responses to read jobs.
 // Maintenance returns held or reopened and the new resource revision.
+// Rate changes return rate_set or rate_cleared and the new resource revision.
 // ResolveResource echoes the selected epoch and reports resolved for a pool
 // or held resource. Unheld exclusive recovery retains its available status.
 type MutationResponse struct {
@@ -5794,6 +5859,147 @@ func (x *SetResourceMaintenance) GetReason() string {
 	return ""
 }
 
+// Each enabled lane allows one permit per interval, up to its burst. Supply
+// a 1 ms..24 h interval in nanoseconds and a burst in 1..10000. Both zero
+// disables the lane. Action permits govern durable I/O authorizations.
+type ResourceRatePolicy struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	ClaimIntervalNs  *int64                 `protobuf:"varint,1,opt,name=claim_interval_ns,json=claimIntervalNs,proto3,oneof" json:"claim_interval_ns,omitempty"`
+	ClaimBurst       *uint32                `protobuf:"varint,2,opt,name=claim_burst,json=claimBurst,proto3,oneof" json:"claim_burst,omitempty"`
+	ActionIntervalNs *int64                 `protobuf:"varint,3,opt,name=action_interval_ns,json=actionIntervalNs,proto3,oneof" json:"action_interval_ns,omitempty"`
+	ActionBurst      *uint32                `protobuf:"varint,4,opt,name=action_burst,json=actionBurst,proto3,oneof" json:"action_burst,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ResourceRatePolicy) Reset() {
+	*x = ResourceRatePolicy{}
+	mi := &file_jobs_v1_jobs_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResourceRatePolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResourceRatePolicy) ProtoMessage() {}
+
+func (x *ResourceRatePolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_jobs_v1_jobs_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResourceRatePolicy.ProtoReflect.Descriptor instead.
+func (*ResourceRatePolicy) Descriptor() ([]byte, []int) {
+	return file_jobs_v1_jobs_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *ResourceRatePolicy) GetClaimIntervalNs() int64 {
+	if x != nil && x.ClaimIntervalNs != nil {
+		return *x.ClaimIntervalNs
+	}
+	return 0
+}
+
+func (x *ResourceRatePolicy) GetClaimBurst() uint32 {
+	if x != nil && x.ClaimBurst != nil {
+		return *x.ClaimBurst
+	}
+	return 0
+}
+
+func (x *ResourceRatePolicy) GetActionIntervalNs() int64 {
+	if x != nil && x.ActionIntervalNs != nil {
+		return *x.ActionIntervalNs
+	}
+	return 0
+}
+
+func (x *ResourceRatePolicy) GetActionBurst() uint32 {
+	if x != nil && x.ActionBurst != nil {
+		return *x.ActionBurst
+	}
+	return 0
+}
+
+// Platform operator, global resource. Replace the whole policy at the
+// observed revision. Clearing requires all four fields explicitly zero.
+type SetResourceRate struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	ResourceId       string                 `protobuf:"bytes,1,opt,name=resource_id,json=resourceId,proto3" json:"resource_id,omitempty"`
+	ExpectedRevision uint64                 `protobuf:"varint,2,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	Policy           *ResourceRatePolicy    `protobuf:"bytes,3,opt,name=policy,proto3" json:"policy,omitempty"`
+	Reason           string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *SetResourceRate) Reset() {
+	*x = SetResourceRate{}
+	mi := &file_jobs_v1_jobs_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetResourceRate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetResourceRate) ProtoMessage() {}
+
+func (x *SetResourceRate) ProtoReflect() protoreflect.Message {
+	mi := &file_jobs_v1_jobs_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetResourceRate.ProtoReflect.Descriptor instead.
+func (*SetResourceRate) Descriptor() ([]byte, []int) {
+	return file_jobs_v1_jobs_proto_rawDescGZIP(), []int{61}
+}
+
+func (x *SetResourceRate) GetResourceId() string {
+	if x != nil {
+		return x.ResourceId
+	}
+	return ""
+}
+
+func (x *SetResourceRate) GetExpectedRevision() uint64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
+}
+
+func (x *SetResourceRate) GetPolicy() *ResourceRatePolicy {
+	if x != nil {
+		return x.Policy
+	}
+	return nil
+}
+
+func (x *SetResourceRate) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 var File_jobs_v1_jobs_proto protoreflect.FileDescriptor
 
 const file_jobs_v1_jobs_proto_rawDesc = "" +
@@ -5853,7 +6059,7 @@ const file_jobs_v1_jobs_proto_rawDesc = "" +
 	"\x06duplex\x18\x02 \x01(\tR\x06duplex\x12\x1a\n" +
 	"\bcapacity\x18\x03 \x01(\rR\bcapacity\x12\x1d\n" +
 	"\n" +
-	"channel_id\x18\x04 \x01(\tR\tchannelId\"\xfd\x04\n" +
+	"channel_id\x18\x04 \x01(\tR\tchannelId\"\xf9\x06\n" +
 	"\bResource\x12.\n" +
 	"\x04spec\x18\x01 \x01(\v2\x1a.djob.jobs.v1.ResourceSpecR\x04spec\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x12\x14\n" +
@@ -5871,7 +6077,11 @@ const file_jobs_v1_jobs_proto_rawDesc = "" +
 	"\x0flast_transition\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\x0elastTransition\x12B\n" +
 	"\vallocations\x18\f \x03(\v2 .djob.jobs.v1.ResourceAllocationR\vallocations\x12C\n" +
 	"\vmaintenance\x18\r \x01(\v2!.djob.jobs.v1.ResourceMaintenanceR\vmaintenance\x12P\n" +
-	"\x16maintenance_changed_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\x14maintenanceChangedAt\"^\n" +
+	"\x16maintenance_changed_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\x14maintenanceChangedAt\x124\n" +
+	"\x04rate\x18\x0f \x01(\v2 .djob.jobs.v1.ResourceRatePolicyR\x04rate\x12>\n" +
+	"\rclaim_next_at\x18\x10 \x01(\v2\x1a.google.protobuf.TimestampR\vclaimNextAt\x12@\n" +
+	"\x0eaction_next_at\x18\x11 \x01(\v2\x1a.google.protobuf.TimestampR\factionNextAt\x12B\n" +
+	"\x0frate_changed_at\x18\x12 \x01(\v2\x1a.google.protobuf.TimestampR\rrateChangedAt\"^\n" +
 	"\x05Grant\x12\x1f\n" +
 	"\vresource_id\x18\x01 \x01(\tR\n" +
 	"resourceId\x12\x1a\n" +
@@ -5948,7 +6158,7 @@ const file_jobs_v1_jobs_proto_rawDesc = "" +
 	"\x04data\x18\x04 \x01(\fR\x04data\x12*\n" +
 	"\x02at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x02at\x12;\n" +
 	"\vconsumed_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"consumedAt\"\x88\x03\n" +
+	"consumedAt\"\xe5\x03\n" +
 	"\n" +
 	"Resolution\x12\x1d\n" +
 	"\n" +
@@ -5965,7 +6175,9 @@ const file_jobs_v1_jobs_proto_rawDesc = "" +
 	"\x02at\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampR\x02at\x123\n" +
 	"\x15maintenance_operation\x18\v \x01(\tR\x14maintenanceOperation\x12+\n" +
-	"\x11resource_revision\x18\f \x01(\x04R\x10resourceRevision\"\x9a\x02\n" +
+	"\x11resource_revision\x18\f \x01(\x04R\x10resourceRevision\x12%\n" +
+	"\x0erate_operation\x18\r \x01(\tR\rrateOperation\x124\n" +
+	"\x04rate\x18\x0e \x01(\v2 .djob.jobs.v1.ResourceRatePolicyR\x04rate\"\x9a\x02\n" +
 	"\x06Timing\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x125\n" +
 	"\bstart_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\astartAt\x12\x1f\n" +
@@ -6242,11 +6454,12 @@ const file_jobs_v1_jobs_proto_rawDesc = "" +
 	"\rexpected_step\x18\x02 \x01(\x04R\fexpectedStep\x12\x16\n" +
 	"\x06status\x18\x03 \x01(\tR\x06status\x12\x16\n" +
 	"\x06reason\x18\x04 \x01(\tR\x06reason\x12\x16\n" +
-	"\x06result\x18\x05 \x01(\fR\x06result\"\xe1\f\n" +
+	"\x06result\x18\x05 \x01(\fR\x06result\"\x9d\r\n" +
 	"\x0fMutationRequest\x12/\n" +
 	"\acommand\x18\x01 \x01(\v2\x15.djob.jobs.v1.CommandR\acommand\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12O\n" +
-	"\x0fset_maintenance\x18\x19 \x01(\v2$.djob.jobs.v1.SetResourceMaintenanceH\x00R\x0esetMaintenance\x12V\n" +
+	"\x0fset_maintenance\x18\x19 \x01(\v2$.djob.jobs.v1.SetResourceMaintenanceH\x00R\x0esetMaintenance\x12:\n" +
+	"\bset_rate\x18\x1a \x01(\v2\x1d.djob.jobs.v1.SetResourceRateH\x00R\asetRate\x12V\n" +
 	"\x14retire_configuration\x18\x18 \x01(\v2!.djob.jobs.v1.RetireConfigurationH\x00R\x13retireConfiguration\x12D\n" +
 	"\x0eretire_trigger\x18\x17 \x01(\v2\x1b.djob.jobs.v1.RetireTriggerH\x00R\rretireTrigger\x12r\n" +
 	"\x1ecompact_configuration_receipts\x18\x16 \x01(\v2*.djob.jobs.v1.CompactConfigurationReceiptsH\x00R\x1ccompactConfigurationReceipts\x12`\n" +
@@ -6341,7 +6554,23 @@ const file_jobs_v1_jobs_proto_rawDesc = "" +
 	"\x11expected_revision\x18\x02 \x01(\x04R\x10expectedRevision\x12\x17\n" +
 	"\x04hold\x18\x03 \x01(\bH\x00R\x04hold\x88\x01\x01\x12\x16\n" +
 	"\x06reason\x18\x04 \x01(\tR\x06reasonB\a\n" +
-	"\x05_hold*\xc9\x03\n" +
+	"\x05_hold\"\x94\x02\n" +
+	"\x12ResourceRatePolicy\x12/\n" +
+	"\x11claim_interval_ns\x18\x01 \x01(\x03H\x00R\x0fclaimIntervalNs\x88\x01\x01\x12$\n" +
+	"\vclaim_burst\x18\x02 \x01(\rH\x01R\n" +
+	"claimBurst\x88\x01\x01\x121\n" +
+	"\x12action_interval_ns\x18\x03 \x01(\x03H\x02R\x10actionIntervalNs\x88\x01\x01\x12&\n" +
+	"\faction_burst\x18\x04 \x01(\rH\x03R\vactionBurst\x88\x01\x01B\x14\n" +
+	"\x12_claim_interval_nsB\x0e\n" +
+	"\f_claim_burstB\x15\n" +
+	"\x13_action_interval_nsB\x0f\n" +
+	"\r_action_burst\"\xb1\x01\n" +
+	"\x0fSetResourceRate\x12\x1f\n" +
+	"\vresource_id\x18\x01 \x01(\tR\n" +
+	"resourceId\x12+\n" +
+	"\x11expected_revision\x18\x02 \x01(\x04R\x10expectedRevision\x128\n" +
+	"\x06policy\x18\x03 \x01(\v2 .djob.jobs.v1.ResourceRatePolicyR\x06policy\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason*\xc9\x03\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12TRIGGER_RETIREMENT\x10\x16\x12\x14\n" +
@@ -6394,7 +6623,7 @@ func file_jobs_v1_jobs_proto_rawDescGZIP() []byte {
 }
 
 var file_jobs_v1_jobs_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_jobs_v1_jobs_proto_msgTypes = make([]protoimpl.MessageInfo, 61)
+var file_jobs_v1_jobs_proto_msgTypes = make([]protoimpl.MessageInfo, 63)
 var file_jobs_v1_jobs_proto_goTypes = []any{
 	(Kind)(0),                              // 0: djob.jobs.v1.Kind
 	(*Command)(nil),                        // 1: djob.jobs.v1.Command
@@ -6457,137 +6686,146 @@ var file_jobs_v1_jobs_proto_goTypes = []any{
 	(*ResourceAllocation)(nil),             // 58: djob.jobs.v1.ResourceAllocation
 	(*ResourceMaintenance)(nil),            // 59: djob.jobs.v1.ResourceMaintenance
 	(*SetResourceMaintenance)(nil),         // 60: djob.jobs.v1.SetResourceMaintenance
-	nil,                                    // 61: djob.jobs.v1.Definition.WorkerReleaseWeightsEntry
-	(*timestamppb.Timestamp)(nil),          // 62: google.protobuf.Timestamp
+	(*ResourceRatePolicy)(nil),             // 61: djob.jobs.v1.ResourceRatePolicy
+	(*SetResourceRate)(nil),                // 62: djob.jobs.v1.SetResourceRate
+	nil,                                    // 63: djob.jobs.v1.Definition.WorkerReleaseWeightsEntry
+	(*timestamppb.Timestamp)(nil),          // 64: google.protobuf.Timestamp
 }
 var file_jobs_v1_jobs_proto_depIdxs = []int32{
-	62,  // 0: djob.jobs.v1.Command.at:type_name -> google.protobuf.Timestamp
+	64,  // 0: djob.jobs.v1.Command.at:type_name -> google.protobuf.Timestamp
 	0,   // 1: djob.jobs.v1.Reference.kind:type_name -> djob.jobs.v1.Kind
-	61,  // 2: djob.jobs.v1.Definition.worker_release_weights:type_name -> djob.jobs.v1.Definition.WorkerReleaseWeightsEntry
+	63,  // 2: djob.jobs.v1.Definition.worker_release_weights:type_name -> djob.jobs.v1.Definition.WorkerReleaseWeightsEntry
 	7,   // 3: djob.jobs.v1.Resource.spec:type_name -> djob.jobs.v1.ResourceSpec
-	62,  // 4: djob.jobs.v1.Resource.lease_until:type_name -> google.protobuf.Timestamp
-	62,  // 5: djob.jobs.v1.Resource.last_transition:type_name -> google.protobuf.Timestamp
+	64,  // 4: djob.jobs.v1.Resource.lease_until:type_name -> google.protobuf.Timestamp
+	64,  // 5: djob.jobs.v1.Resource.last_transition:type_name -> google.protobuf.Timestamp
 	58,  // 6: djob.jobs.v1.Resource.allocations:type_name -> djob.jobs.v1.ResourceAllocation
 	59,  // 7: djob.jobs.v1.Resource.maintenance:type_name -> djob.jobs.v1.ResourceMaintenance
-	62,  // 8: djob.jobs.v1.Resource.maintenance_changed_at:type_name -> google.protobuf.Timestamp
-	5,   // 9: djob.jobs.v1.Run.definition:type_name -> djob.jobs.v1.Definition
-	4,   // 10: djob.jobs.v1.Run.group:type_name -> djob.jobs.v1.Group
-	6,   // 11: djob.jobs.v1.Run.binding:type_name -> djob.jobs.v1.Binding
-	62,  // 12: djob.jobs.v1.Run.wake_at:type_name -> google.protobuf.Timestamp
-	62,  // 13: djob.jobs.v1.Run.lease_until:type_name -> google.protobuf.Timestamp
-	62,  // 14: djob.jobs.v1.Run.cancel_requested_at:type_name -> google.protobuf.Timestamp
-	62,  // 15: djob.jobs.v1.Run.created_at:type_name -> google.protobuf.Timestamp
-	62,  // 16: djob.jobs.v1.Run.last_transition:type_name -> google.protobuf.Timestamp
-	23,  // 17: djob.jobs.v1.Run.activation:type_name -> djob.jobs.v1.Activation
-	62,  // 18: djob.jobs.v1.Run.scheduled_at:type_name -> google.protobuf.Timestamp
-	62,  // 19: djob.jobs.v1.Attempt.started_at:type_name -> google.protobuf.Timestamp
-	62,  // 20: djob.jobs.v1.Attempt.finished_at:type_name -> google.protobuf.Timestamp
-	62,  // 21: djob.jobs.v1.Action.authorized_at:type_name -> google.protobuf.Timestamp
-	62,  // 22: djob.jobs.v1.Action.finished_at:type_name -> google.protobuf.Timestamp
-	62,  // 23: djob.jobs.v1.Event.at:type_name -> google.protobuf.Timestamp
-	62,  // 24: djob.jobs.v1.Event.consumed_at:type_name -> google.protobuf.Timestamp
-	62,  // 25: djob.jobs.v1.Resolution.at:type_name -> google.protobuf.Timestamp
-	62,  // 26: djob.jobs.v1.Timing.start_at:type_name -> google.protobuf.Timestamp
-	15,  // 27: djob.jobs.v1.TriggerDefinition.timing:type_name -> djob.jobs.v1.Timing
-	16,  // 28: djob.jobs.v1.TriggerDefinition.event:type_name -> djob.jobs.v1.EventTriggerSpec
-	17,  // 29: djob.jobs.v1.Trigger.definition:type_name -> djob.jobs.v1.TriggerDefinition
-	5,   // 30: djob.jobs.v1.Trigger.job_definition:type_name -> djob.jobs.v1.Definition
-	4,   // 31: djob.jobs.v1.Trigger.group:type_name -> djob.jobs.v1.Group
-	6,   // 32: djob.jobs.v1.Trigger.binding:type_name -> djob.jobs.v1.Binding
-	62,  // 33: djob.jobs.v1.Trigger.next_at:type_name -> google.protobuf.Timestamp
-	62,  // 34: djob.jobs.v1.Trigger.last_transition:type_name -> google.protobuf.Timestamp
-	62,  // 35: djob.jobs.v1.Trigger.last_occurrence:type_name -> google.protobuf.Timestamp
-	62,  // 36: djob.jobs.v1.Trigger.skipped_through:type_name -> google.protobuf.Timestamp
-	17,  // 37: djob.jobs.v1.PutTrigger.definition:type_name -> djob.jobs.v1.TriggerDefinition
-	62,  // 38: djob.jobs.v1.TriggerRetirement.retired_at:type_name -> google.protobuf.Timestamp
-	62,  // 39: djob.jobs.v1.Activation.occurred_at:type_name -> google.protobuf.Timestamp
-	62,  // 40: djob.jobs.v1.Activation.accepted_at:type_name -> google.protobuf.Timestamp
-	62,  // 41: djob.jobs.v1.Activate.occurred_at:type_name -> google.protobuf.Timestamp
-	25,  // 42: djob.jobs.v1.PutLimits.limits:type_name -> djob.jobs.v1.Limits
-	28,  // 43: djob.jobs.v1.PutConfigurationLimits.limits:type_name -> djob.jobs.v1.ConfigurationLimits
-	31,  // 44: djob.jobs.v1.PutRetention.policy:type_name -> djob.jobs.v1.Retention
-	62,  // 45: djob.jobs.v1.Purge.finished_before:type_name -> google.protobuf.Timestamp
-	62,  // 46: djob.jobs.v1.Deletion.created_at:type_name -> google.protobuf.Timestamp
-	62,  // 47: djob.jobs.v1.Deletion.finished_at:type_name -> google.protobuf.Timestamp
-	62,  // 48: djob.jobs.v1.Deletion.deleted_at:type_name -> google.protobuf.Timestamp
-	62,  // 49: djob.jobs.v1.Deletion.last_cleanup_at:type_name -> google.protobuf.Timestamp
-	62,  // 50: djob.jobs.v1.ReceiptCompaction.started_at:type_name -> google.protobuf.Timestamp
-	62,  // 51: djob.jobs.v1.ReceiptCompaction.last_cleanup_at:type_name -> google.protobuf.Timestamp
-	62,  // 52: djob.jobs.v1.ConfigurationReceiptCompaction.started_at:type_name -> google.protobuf.Timestamp
-	62,  // 53: djob.jobs.v1.ConfigurationReceiptCompaction.last_cleanup_at:type_name -> google.protobuf.Timestamp
-	2,   // 54: djob.jobs.v1.Record.reference:type_name -> djob.jobs.v1.Reference
-	57,  // 55: djob.jobs.v1.Record.configuration_retirement:type_name -> djob.jobs.v1.ConfigurationRetirement
-	22,  // 56: djob.jobs.v1.Record.trigger_retirement:type_name -> djob.jobs.v1.TriggerRetirement
-	38,  // 57: djob.jobs.v1.Record.configuration_receipt_compaction:type_name -> djob.jobs.v1.ConfigurationReceiptCompaction
-	28,  // 58: djob.jobs.v1.Record.configuration_limits:type_name -> djob.jobs.v1.ConfigurationLimits
-	30,  // 59: djob.jobs.v1.Record.configuration_usage:type_name -> djob.jobs.v1.ConfigurationUsage
-	3,   // 60: djob.jobs.v1.Record.tenant:type_name -> djob.jobs.v1.Tenant
-	4,   // 61: djob.jobs.v1.Record.group:type_name -> djob.jobs.v1.Group
-	5,   // 62: djob.jobs.v1.Record.definition:type_name -> djob.jobs.v1.Definition
-	6,   // 63: djob.jobs.v1.Record.binding:type_name -> djob.jobs.v1.Binding
-	8,   // 64: djob.jobs.v1.Record.resource:type_name -> djob.jobs.v1.Resource
-	9,   // 65: djob.jobs.v1.Record.grant:type_name -> djob.jobs.v1.Grant
-	10,  // 66: djob.jobs.v1.Record.run:type_name -> djob.jobs.v1.Run
-	11,  // 67: djob.jobs.v1.Record.attempt:type_name -> djob.jobs.v1.Attempt
-	36,  // 68: djob.jobs.v1.Record.receipt_compaction:type_name -> djob.jobs.v1.ReceiptCompaction
-	12,  // 69: djob.jobs.v1.Record.action:type_name -> djob.jobs.v1.Action
-	13,  // 70: djob.jobs.v1.Record.event:type_name -> djob.jobs.v1.Event
-	14,  // 71: djob.jobs.v1.Record.resolution:type_name -> djob.jobs.v1.Resolution
-	18,  // 72: djob.jobs.v1.Record.trigger:type_name -> djob.jobs.v1.Trigger
-	23,  // 73: djob.jobs.v1.Record.activation:type_name -> djob.jobs.v1.Activation
-	25,  // 74: djob.jobs.v1.Record.limits:type_name -> djob.jobs.v1.Limits
-	26,  // 75: djob.jobs.v1.Record.usage:type_name -> djob.jobs.v1.Usage
-	34,  // 76: djob.jobs.v1.Record.deletion:type_name -> djob.jobs.v1.Deletion
-	31,  // 77: djob.jobs.v1.Record.retention:type_name -> djob.jobs.v1.Retention
-	4,   // 78: djob.jobs.v1.PutGroup.group:type_name -> djob.jobs.v1.Group
-	5,   // 79: djob.jobs.v1.PutDefinition.definition:type_name -> djob.jobs.v1.Definition
-	6,   // 80: djob.jobs.v1.PutBinding.binding:type_name -> djob.jobs.v1.Binding
-	7,   // 81: djob.jobs.v1.PutResource.spec:type_name -> djob.jobs.v1.ResourceSpec
-	1,   // 82: djob.jobs.v1.MutationRequest.command:type_name -> djob.jobs.v1.Command
-	60,  // 83: djob.jobs.v1.MutationRequest.set_maintenance:type_name -> djob.jobs.v1.SetResourceMaintenance
-	56,  // 84: djob.jobs.v1.MutationRequest.retire_configuration:type_name -> djob.jobs.v1.RetireConfiguration
-	21,  // 85: djob.jobs.v1.MutationRequest.retire_trigger:type_name -> djob.jobs.v1.RetireTrigger
-	37,  // 86: djob.jobs.v1.MutationRequest.compact_configuration_receipts:type_name -> djob.jobs.v1.CompactConfigurationReceipts
-	29,  // 87: djob.jobs.v1.MutationRequest.put_configuration_limits:type_name -> djob.jobs.v1.PutConfigurationLimits
-	40,  // 88: djob.jobs.v1.MutationRequest.put_tenant:type_name -> djob.jobs.v1.PutTenant
-	41,  // 89: djob.jobs.v1.MutationRequest.put_group:type_name -> djob.jobs.v1.PutGroup
-	42,  // 90: djob.jobs.v1.MutationRequest.put_definition:type_name -> djob.jobs.v1.PutDefinition
-	43,  // 91: djob.jobs.v1.MutationRequest.put_binding:type_name -> djob.jobs.v1.PutBinding
-	44,  // 92: djob.jobs.v1.MutationRequest.put_resource:type_name -> djob.jobs.v1.PutResource
-	45,  // 93: djob.jobs.v1.MutationRequest.put_grant:type_name -> djob.jobs.v1.PutGrant
-	46,  // 94: djob.jobs.v1.MutationRequest.launch:type_name -> djob.jobs.v1.Launch
-	47,  // 95: djob.jobs.v1.MutationRequest.cancel:type_name -> djob.jobs.v1.Cancel
-	48,  // 96: djob.jobs.v1.MutationRequest.signal:type_name -> djob.jobs.v1.Signal
-	49,  // 97: djob.jobs.v1.MutationRequest.resolve_resource:type_name -> djob.jobs.v1.ResolveResource
-	50,  // 98: djob.jobs.v1.MutationRequest.resolve_run:type_name -> djob.jobs.v1.ResolveRun
-	19,  // 99: djob.jobs.v1.MutationRequest.put_trigger:type_name -> djob.jobs.v1.PutTrigger
-	20,  // 100: djob.jobs.v1.MutationRequest.pause_trigger:type_name -> djob.jobs.v1.PauseTrigger
-	24,  // 101: djob.jobs.v1.MutationRequest.activate:type_name -> djob.jobs.v1.Activate
-	27,  // 102: djob.jobs.v1.MutationRequest.put_limits:type_name -> djob.jobs.v1.PutLimits
-	33,  // 103: djob.jobs.v1.MutationRequest.purge:type_name -> djob.jobs.v1.Purge
-	32,  // 104: djob.jobs.v1.MutationRequest.put_retention:type_name -> djob.jobs.v1.PutRetention
-	35,  // 105: djob.jobs.v1.MutationRequest.compact_receipts:type_name -> djob.jobs.v1.CompactReceipts
-	2,   // 106: djob.jobs.v1.MutationResponse.reference:type_name -> djob.jobs.v1.Reference
-	2,   // 107: djob.jobs.v1.GetRequest.reference:type_name -> djob.jobs.v1.Reference
-	0,   // 108: djob.jobs.v1.ListRequest.kind:type_name -> djob.jobs.v1.Kind
-	39,  // 109: djob.jobs.v1.ListResponse.records:type_name -> djob.jobs.v1.Record
-	0,   // 110: djob.jobs.v1.RetireConfiguration.kind:type_name -> djob.jobs.v1.Kind
-	0,   // 111: djob.jobs.v1.ConfigurationRetirement.kind:type_name -> djob.jobs.v1.Kind
-	62,  // 112: djob.jobs.v1.ConfigurationRetirement.retired_at:type_name -> google.protobuf.Timestamp
-	62,  // 113: djob.jobs.v1.ResourceAllocation.lease_until:type_name -> google.protobuf.Timestamp
-	62,  // 114: djob.jobs.v1.ResourceAllocation.last_transition:type_name -> google.protobuf.Timestamp
-	62,  // 115: djob.jobs.v1.ResourceMaintenance.at:type_name -> google.protobuf.Timestamp
-	51,  // 116: djob.jobs.v1.Jobs.Mutate:input_type -> djob.jobs.v1.MutationRequest
-	53,  // 117: djob.jobs.v1.Jobs.Get:input_type -> djob.jobs.v1.GetRequest
-	54,  // 118: djob.jobs.v1.Jobs.List:input_type -> djob.jobs.v1.ListRequest
-	52,  // 119: djob.jobs.v1.Jobs.Mutate:output_type -> djob.jobs.v1.MutationResponse
-	39,  // 120: djob.jobs.v1.Jobs.Get:output_type -> djob.jobs.v1.Record
-	55,  // 121: djob.jobs.v1.Jobs.List:output_type -> djob.jobs.v1.ListResponse
-	119, // [119:122] is the sub-list for method output_type
-	116, // [116:119] is the sub-list for method input_type
-	116, // [116:116] is the sub-list for extension type_name
-	116, // [116:116] is the sub-list for extension extendee
-	0,   // [0:116] is the sub-list for field type_name
+	64,  // 8: djob.jobs.v1.Resource.maintenance_changed_at:type_name -> google.protobuf.Timestamp
+	61,  // 9: djob.jobs.v1.Resource.rate:type_name -> djob.jobs.v1.ResourceRatePolicy
+	64,  // 10: djob.jobs.v1.Resource.claim_next_at:type_name -> google.protobuf.Timestamp
+	64,  // 11: djob.jobs.v1.Resource.action_next_at:type_name -> google.protobuf.Timestamp
+	64,  // 12: djob.jobs.v1.Resource.rate_changed_at:type_name -> google.protobuf.Timestamp
+	5,   // 13: djob.jobs.v1.Run.definition:type_name -> djob.jobs.v1.Definition
+	4,   // 14: djob.jobs.v1.Run.group:type_name -> djob.jobs.v1.Group
+	6,   // 15: djob.jobs.v1.Run.binding:type_name -> djob.jobs.v1.Binding
+	64,  // 16: djob.jobs.v1.Run.wake_at:type_name -> google.protobuf.Timestamp
+	64,  // 17: djob.jobs.v1.Run.lease_until:type_name -> google.protobuf.Timestamp
+	64,  // 18: djob.jobs.v1.Run.cancel_requested_at:type_name -> google.protobuf.Timestamp
+	64,  // 19: djob.jobs.v1.Run.created_at:type_name -> google.protobuf.Timestamp
+	64,  // 20: djob.jobs.v1.Run.last_transition:type_name -> google.protobuf.Timestamp
+	23,  // 21: djob.jobs.v1.Run.activation:type_name -> djob.jobs.v1.Activation
+	64,  // 22: djob.jobs.v1.Run.scheduled_at:type_name -> google.protobuf.Timestamp
+	64,  // 23: djob.jobs.v1.Attempt.started_at:type_name -> google.protobuf.Timestamp
+	64,  // 24: djob.jobs.v1.Attempt.finished_at:type_name -> google.protobuf.Timestamp
+	64,  // 25: djob.jobs.v1.Action.authorized_at:type_name -> google.protobuf.Timestamp
+	64,  // 26: djob.jobs.v1.Action.finished_at:type_name -> google.protobuf.Timestamp
+	64,  // 27: djob.jobs.v1.Event.at:type_name -> google.protobuf.Timestamp
+	64,  // 28: djob.jobs.v1.Event.consumed_at:type_name -> google.protobuf.Timestamp
+	64,  // 29: djob.jobs.v1.Resolution.at:type_name -> google.protobuf.Timestamp
+	61,  // 30: djob.jobs.v1.Resolution.rate:type_name -> djob.jobs.v1.ResourceRatePolicy
+	64,  // 31: djob.jobs.v1.Timing.start_at:type_name -> google.protobuf.Timestamp
+	15,  // 32: djob.jobs.v1.TriggerDefinition.timing:type_name -> djob.jobs.v1.Timing
+	16,  // 33: djob.jobs.v1.TriggerDefinition.event:type_name -> djob.jobs.v1.EventTriggerSpec
+	17,  // 34: djob.jobs.v1.Trigger.definition:type_name -> djob.jobs.v1.TriggerDefinition
+	5,   // 35: djob.jobs.v1.Trigger.job_definition:type_name -> djob.jobs.v1.Definition
+	4,   // 36: djob.jobs.v1.Trigger.group:type_name -> djob.jobs.v1.Group
+	6,   // 37: djob.jobs.v1.Trigger.binding:type_name -> djob.jobs.v1.Binding
+	64,  // 38: djob.jobs.v1.Trigger.next_at:type_name -> google.protobuf.Timestamp
+	64,  // 39: djob.jobs.v1.Trigger.last_transition:type_name -> google.protobuf.Timestamp
+	64,  // 40: djob.jobs.v1.Trigger.last_occurrence:type_name -> google.protobuf.Timestamp
+	64,  // 41: djob.jobs.v1.Trigger.skipped_through:type_name -> google.protobuf.Timestamp
+	17,  // 42: djob.jobs.v1.PutTrigger.definition:type_name -> djob.jobs.v1.TriggerDefinition
+	64,  // 43: djob.jobs.v1.TriggerRetirement.retired_at:type_name -> google.protobuf.Timestamp
+	64,  // 44: djob.jobs.v1.Activation.occurred_at:type_name -> google.protobuf.Timestamp
+	64,  // 45: djob.jobs.v1.Activation.accepted_at:type_name -> google.protobuf.Timestamp
+	64,  // 46: djob.jobs.v1.Activate.occurred_at:type_name -> google.protobuf.Timestamp
+	25,  // 47: djob.jobs.v1.PutLimits.limits:type_name -> djob.jobs.v1.Limits
+	28,  // 48: djob.jobs.v1.PutConfigurationLimits.limits:type_name -> djob.jobs.v1.ConfigurationLimits
+	31,  // 49: djob.jobs.v1.PutRetention.policy:type_name -> djob.jobs.v1.Retention
+	64,  // 50: djob.jobs.v1.Purge.finished_before:type_name -> google.protobuf.Timestamp
+	64,  // 51: djob.jobs.v1.Deletion.created_at:type_name -> google.protobuf.Timestamp
+	64,  // 52: djob.jobs.v1.Deletion.finished_at:type_name -> google.protobuf.Timestamp
+	64,  // 53: djob.jobs.v1.Deletion.deleted_at:type_name -> google.protobuf.Timestamp
+	64,  // 54: djob.jobs.v1.Deletion.last_cleanup_at:type_name -> google.protobuf.Timestamp
+	64,  // 55: djob.jobs.v1.ReceiptCompaction.started_at:type_name -> google.protobuf.Timestamp
+	64,  // 56: djob.jobs.v1.ReceiptCompaction.last_cleanup_at:type_name -> google.protobuf.Timestamp
+	64,  // 57: djob.jobs.v1.ConfigurationReceiptCompaction.started_at:type_name -> google.protobuf.Timestamp
+	64,  // 58: djob.jobs.v1.ConfigurationReceiptCompaction.last_cleanup_at:type_name -> google.protobuf.Timestamp
+	2,   // 59: djob.jobs.v1.Record.reference:type_name -> djob.jobs.v1.Reference
+	57,  // 60: djob.jobs.v1.Record.configuration_retirement:type_name -> djob.jobs.v1.ConfigurationRetirement
+	22,  // 61: djob.jobs.v1.Record.trigger_retirement:type_name -> djob.jobs.v1.TriggerRetirement
+	38,  // 62: djob.jobs.v1.Record.configuration_receipt_compaction:type_name -> djob.jobs.v1.ConfigurationReceiptCompaction
+	28,  // 63: djob.jobs.v1.Record.configuration_limits:type_name -> djob.jobs.v1.ConfigurationLimits
+	30,  // 64: djob.jobs.v1.Record.configuration_usage:type_name -> djob.jobs.v1.ConfigurationUsage
+	3,   // 65: djob.jobs.v1.Record.tenant:type_name -> djob.jobs.v1.Tenant
+	4,   // 66: djob.jobs.v1.Record.group:type_name -> djob.jobs.v1.Group
+	5,   // 67: djob.jobs.v1.Record.definition:type_name -> djob.jobs.v1.Definition
+	6,   // 68: djob.jobs.v1.Record.binding:type_name -> djob.jobs.v1.Binding
+	8,   // 69: djob.jobs.v1.Record.resource:type_name -> djob.jobs.v1.Resource
+	9,   // 70: djob.jobs.v1.Record.grant:type_name -> djob.jobs.v1.Grant
+	10,  // 71: djob.jobs.v1.Record.run:type_name -> djob.jobs.v1.Run
+	11,  // 72: djob.jobs.v1.Record.attempt:type_name -> djob.jobs.v1.Attempt
+	36,  // 73: djob.jobs.v1.Record.receipt_compaction:type_name -> djob.jobs.v1.ReceiptCompaction
+	12,  // 74: djob.jobs.v1.Record.action:type_name -> djob.jobs.v1.Action
+	13,  // 75: djob.jobs.v1.Record.event:type_name -> djob.jobs.v1.Event
+	14,  // 76: djob.jobs.v1.Record.resolution:type_name -> djob.jobs.v1.Resolution
+	18,  // 77: djob.jobs.v1.Record.trigger:type_name -> djob.jobs.v1.Trigger
+	23,  // 78: djob.jobs.v1.Record.activation:type_name -> djob.jobs.v1.Activation
+	25,  // 79: djob.jobs.v1.Record.limits:type_name -> djob.jobs.v1.Limits
+	26,  // 80: djob.jobs.v1.Record.usage:type_name -> djob.jobs.v1.Usage
+	34,  // 81: djob.jobs.v1.Record.deletion:type_name -> djob.jobs.v1.Deletion
+	31,  // 82: djob.jobs.v1.Record.retention:type_name -> djob.jobs.v1.Retention
+	4,   // 83: djob.jobs.v1.PutGroup.group:type_name -> djob.jobs.v1.Group
+	5,   // 84: djob.jobs.v1.PutDefinition.definition:type_name -> djob.jobs.v1.Definition
+	6,   // 85: djob.jobs.v1.PutBinding.binding:type_name -> djob.jobs.v1.Binding
+	7,   // 86: djob.jobs.v1.PutResource.spec:type_name -> djob.jobs.v1.ResourceSpec
+	1,   // 87: djob.jobs.v1.MutationRequest.command:type_name -> djob.jobs.v1.Command
+	60,  // 88: djob.jobs.v1.MutationRequest.set_maintenance:type_name -> djob.jobs.v1.SetResourceMaintenance
+	62,  // 89: djob.jobs.v1.MutationRequest.set_rate:type_name -> djob.jobs.v1.SetResourceRate
+	56,  // 90: djob.jobs.v1.MutationRequest.retire_configuration:type_name -> djob.jobs.v1.RetireConfiguration
+	21,  // 91: djob.jobs.v1.MutationRequest.retire_trigger:type_name -> djob.jobs.v1.RetireTrigger
+	37,  // 92: djob.jobs.v1.MutationRequest.compact_configuration_receipts:type_name -> djob.jobs.v1.CompactConfigurationReceipts
+	29,  // 93: djob.jobs.v1.MutationRequest.put_configuration_limits:type_name -> djob.jobs.v1.PutConfigurationLimits
+	40,  // 94: djob.jobs.v1.MutationRequest.put_tenant:type_name -> djob.jobs.v1.PutTenant
+	41,  // 95: djob.jobs.v1.MutationRequest.put_group:type_name -> djob.jobs.v1.PutGroup
+	42,  // 96: djob.jobs.v1.MutationRequest.put_definition:type_name -> djob.jobs.v1.PutDefinition
+	43,  // 97: djob.jobs.v1.MutationRequest.put_binding:type_name -> djob.jobs.v1.PutBinding
+	44,  // 98: djob.jobs.v1.MutationRequest.put_resource:type_name -> djob.jobs.v1.PutResource
+	45,  // 99: djob.jobs.v1.MutationRequest.put_grant:type_name -> djob.jobs.v1.PutGrant
+	46,  // 100: djob.jobs.v1.MutationRequest.launch:type_name -> djob.jobs.v1.Launch
+	47,  // 101: djob.jobs.v1.MutationRequest.cancel:type_name -> djob.jobs.v1.Cancel
+	48,  // 102: djob.jobs.v1.MutationRequest.signal:type_name -> djob.jobs.v1.Signal
+	49,  // 103: djob.jobs.v1.MutationRequest.resolve_resource:type_name -> djob.jobs.v1.ResolveResource
+	50,  // 104: djob.jobs.v1.MutationRequest.resolve_run:type_name -> djob.jobs.v1.ResolveRun
+	19,  // 105: djob.jobs.v1.MutationRequest.put_trigger:type_name -> djob.jobs.v1.PutTrigger
+	20,  // 106: djob.jobs.v1.MutationRequest.pause_trigger:type_name -> djob.jobs.v1.PauseTrigger
+	24,  // 107: djob.jobs.v1.MutationRequest.activate:type_name -> djob.jobs.v1.Activate
+	27,  // 108: djob.jobs.v1.MutationRequest.put_limits:type_name -> djob.jobs.v1.PutLimits
+	33,  // 109: djob.jobs.v1.MutationRequest.purge:type_name -> djob.jobs.v1.Purge
+	32,  // 110: djob.jobs.v1.MutationRequest.put_retention:type_name -> djob.jobs.v1.PutRetention
+	35,  // 111: djob.jobs.v1.MutationRequest.compact_receipts:type_name -> djob.jobs.v1.CompactReceipts
+	2,   // 112: djob.jobs.v1.MutationResponse.reference:type_name -> djob.jobs.v1.Reference
+	2,   // 113: djob.jobs.v1.GetRequest.reference:type_name -> djob.jobs.v1.Reference
+	0,   // 114: djob.jobs.v1.ListRequest.kind:type_name -> djob.jobs.v1.Kind
+	39,  // 115: djob.jobs.v1.ListResponse.records:type_name -> djob.jobs.v1.Record
+	0,   // 116: djob.jobs.v1.RetireConfiguration.kind:type_name -> djob.jobs.v1.Kind
+	0,   // 117: djob.jobs.v1.ConfigurationRetirement.kind:type_name -> djob.jobs.v1.Kind
+	64,  // 118: djob.jobs.v1.ConfigurationRetirement.retired_at:type_name -> google.protobuf.Timestamp
+	64,  // 119: djob.jobs.v1.ResourceAllocation.lease_until:type_name -> google.protobuf.Timestamp
+	64,  // 120: djob.jobs.v1.ResourceAllocation.last_transition:type_name -> google.protobuf.Timestamp
+	64,  // 121: djob.jobs.v1.ResourceMaintenance.at:type_name -> google.protobuf.Timestamp
+	61,  // 122: djob.jobs.v1.SetResourceRate.policy:type_name -> djob.jobs.v1.ResourceRatePolicy
+	51,  // 123: djob.jobs.v1.Jobs.Mutate:input_type -> djob.jobs.v1.MutationRequest
+	53,  // 124: djob.jobs.v1.Jobs.Get:input_type -> djob.jobs.v1.GetRequest
+	54,  // 125: djob.jobs.v1.Jobs.List:input_type -> djob.jobs.v1.ListRequest
+	52,  // 126: djob.jobs.v1.Jobs.Mutate:output_type -> djob.jobs.v1.MutationResponse
+	39,  // 127: djob.jobs.v1.Jobs.Get:output_type -> djob.jobs.v1.Record
+	55,  // 128: djob.jobs.v1.Jobs.List:output_type -> djob.jobs.v1.ListResponse
+	126, // [126:129] is the sub-list for method output_type
+	123, // [123:126] is the sub-list for method input_type
+	123, // [123:123] is the sub-list for extension type_name
+	123, // [123:123] is the sub-list for extension extendee
+	0,   // [0:123] is the sub-list for field type_name
 }
 
 func init() { file_jobs_v1_jobs_proto_init() }
@@ -6622,6 +6860,7 @@ func file_jobs_v1_jobs_proto_init() {
 	}
 	file_jobs_v1_jobs_proto_msgTypes[50].OneofWrappers = []any{
 		(*MutationRequest_SetMaintenance)(nil),
+		(*MutationRequest_SetRate)(nil),
 		(*MutationRequest_RetireConfiguration)(nil),
 		(*MutationRequest_RetireTrigger)(nil),
 		(*MutationRequest_CompactConfigurationReceipts)(nil),
@@ -6646,13 +6885,14 @@ func file_jobs_v1_jobs_proto_init() {
 		(*MutationRequest_CompactReceipts)(nil),
 	}
 	file_jobs_v1_jobs_proto_msgTypes[59].OneofWrappers = []any{}
+	file_jobs_v1_jobs_proto_msgTypes[60].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_jobs_v1_jobs_proto_rawDesc), len(file_jobs_v1_jobs_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   61,
+			NumMessages:   63,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

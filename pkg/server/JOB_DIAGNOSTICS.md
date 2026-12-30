@@ -102,6 +102,7 @@ Tenant diagnostics omit peer identities and maintenance reasons.
 | `attempts_exhausted`, `claim_budget` | The run lacks another attempt or enough pinned history budget to record a claim. |
 | `resource_denied`, `resource_busy`, `gateway_busy` | A grant is missing, another reservation holds the resource, or the backing gateway is occupied. Inspect the resource rows. |
 | `resource_maintenance` | A platform hold bars new claims, even on a drained resource. Existing owners can finish. |
+| `resource_rate_claim`, `resource_rate_action` | New claims or further authorizations on a held resource must wait for [rate credit](RESOURCE_RATES.md). Next eligibility is advisory. |
 | `resource_blocked` | This run has a blocked unit, or a full resource includes blocked units. Each blocked unit requires independent evidence of quiescence. |
 | `expired`, `stopped`, `cancelling` | A deadline is due or elapsed, a stop is committed, or cancellation is in progress. Inspect `status`, `lifecycle` and the owner separately. |
 | `effect_pending`, `effect_unknown`, `session_lost` | An action is authorized without a recorded outcome, the effect is uncertain, or the session cannot continue safely. Reconcile independently before considering repetition. |

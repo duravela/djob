@@ -609,6 +609,22 @@ func jobAcknowledgement(ack *jp.MutationResponse, r *db.JobResult, job *db.JobCo
 		if held {
 			ack.Status = "held"
 		}
+		if x := job.SetRate; x != nil {
+			if ack.Revision == 0 || ack.Revision != x.ExpectedRevision+1 {
+				return false
+			}
+			if x.Policy == (db.ResourceRatePolicy{}) {
+				if r.Resource.Rate != nil {
+					return false
+				}
+				ack.Status = "rate_cleared"
+			} else {
+				if r.Resource.Rate == nil || *r.Resource.Rate != x.Policy {
+					return false
+				}
+				ack.Status = "rate_set"
+			}
+		}
 		if m := job.SetMaintenance; m != nil {
 			if held != m.Hold || ack.Revision == 0 || ack.Revision != m.ExpectedRevision+1 {
 				return false

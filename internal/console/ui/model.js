@@ -39,7 +39,7 @@ export function integer(value, positive = false) {
   return text;
 }
 
-function nanoseconds(seconds, positive = true) {
+export function nanoseconds(seconds, positive = true) {
   const parts = /^(0|[1-9][0-9]*)(?:\.([0-9]{1,9}))?$/.exec(String(seconds));
   if (!parts) throw new Error('Use seconds with at most nine decimal places.');
   const n = BigInt(parts[1]) * 1000000000n + BigInt((parts[2] || '').padEnd(9, '0'));

@@ -449,7 +449,7 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		if resource.Revision != c.PutResource.ExpectedRevision || resource.Revision == math.MaxUint64 {
 			return reject("revision_conflict", "resource revision changed")
 		}
-		if command.At.Before(resource.LastTransition) || command.At.Before(resource.MaintenanceChangedAt) {
+		if command.At.Before(resource.LastTransition) || command.At.Before(resource.MaintenanceChangedAt) || command.At.Before(resource.RateChangedAt) {
 			return reject("stale_time", "resource configuration predates its last transition")
 		}
 		if v.ChannelID != "" {
@@ -462,6 +462,8 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		r.Resource = resource
 	case c.SetMaintenance != nil:
 		err = setResourceMaintenance(tx, &s, command, *c.SetMaintenance, r)
+	case c.SetRate != nil:
+		err = setResourceRate(tx, &s, command, *c.SetRate, r)
 	case c.Grant != nil:
 		v := c.Grant.Grant
 		if _, err := requireJobTenant(tx, v.TenantID); err != nil {

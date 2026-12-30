@@ -28,8 +28,9 @@ resources, tenant and group quotas, leases and clock checks. An elapsed
 lease does not create a free unit. The engine requires a committed
 transition before reuse.
 
-Capacity limits concurrent reservations. It provides no requests-per-second
-limit, queue ordering guarantee or cross-cluster exclusion. A backend must
+Capacity limits concurrent reservations. Use [durable rates](RESOURCE_RATES.md)
+to bound claim and action frequency separately. Neither provides queue
+ordering or cross-cluster exclusion. A backend must
 honor its own fencing and idempotency contract. Pooled epochs identify
 independent owners. Treating every lower epoch as stale would fence live
 peers when a new claim arrives. The supplied HTTP driver still requires a
