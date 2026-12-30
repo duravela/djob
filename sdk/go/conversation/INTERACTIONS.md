@@ -215,7 +215,8 @@ adopt it explicitly during rollout.
 ## Choose a resource boundary
 
 A [pool](../../../pkg/server/RESOURCE_CAPACITY.md) reserves one unit per
-attempt. Unknown outcomes keep the affected units blocked. A maintenance
+attempt. Unknown outcomes and local cancellation after an action keep the
+affected pool units blocked until verified quiescence. A maintenance
 hold stops new claims while existing owners can continue to drain. Keep
 the reservation while a provider operation consumes constrained capacity.
 

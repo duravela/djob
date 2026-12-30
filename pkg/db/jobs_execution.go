@@ -508,10 +508,12 @@ func releaseJobResources(tx *bbolt.Tx, s *jobChanges, run *JobRun, at time.Time,
 				s.put(channelsBucket, channel.ID, channel)
 			}
 		}
-		// A locally closed session cannot prove that a remote operation
-		// stopped consuming a pooled unit. Keep that unit until recovery.
+		// Local cleanup or cancellation after an action cannot establish
+		// that a provider stopped consuming a pooled unit. A handler can
+		// separately report a confirmed cancellation without local intent.
 		// Preserve the established exclusive-resource release contract.
-		release := quiescent && (resource.Spec.Capacity == 1 || status != JobUnknown)
+		uncertain := status == JobUnknown || run.CancelRequested && run.ActionCount > 0
+		release := quiescent && (resource.Spec.Capacity == 1 || !uncertain)
 		resource.finishReservation(i, at, release)
 		s.put(jobResourcesBucket, id, resource)
 	}

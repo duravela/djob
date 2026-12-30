@@ -265,3 +265,73 @@ func TestOperationInitialDependencyGatesSubmission(t *testing.T) {
 		})
 	}
 }
+
+func TestResourcePoolLocalCancellationRequiresSeparateQuiescence(t *testing.T) {
+	for _, local := range []bool{true, false} {
+		name := "provider-confirmed"
+		if local {
+			name = "local-intent"
+		}
+		t.Run(name, func(t *testing.T) {
+			b := newBackend(t)
+			prepareOperation(t, b, handlers.OperationInput{Timeout: time.Hour}, db.JobBinding{Driver: "test", Resources: []string{"pool"}})
+			state(t, b, db.JobCommand{PutResource: &db.PutJobResource{ExpectedRevision: 1, Spec: db.ResourceSpec{ID: "pool", Duplex: "none", Capacity: 2}}})
+			launch(t, b, "t", "report", "r")
+			var calls atomic.Int32
+			registry := handlers.Builtins()
+			registry.Drivers[Version{Name: "test", Version: "1"}] = func(db.JobRun) (Driver, error) {
+				return &testDriver{execute: func(_ context.Context, a Action) Effect {
+					calls.Add(1)
+					if a.Operation == "submit" {
+						return Effect{Status: db.EffectSucceeded, Data: []byte(`{"id":"op-1","status":"pending"}`)}
+					}
+					if a.Operation == "reconcile" {
+						return Effect{Status: db.EffectSucceeded, Data: []byte(`{"id":"op-1","status":"cancelled"}`)}
+					}
+					return Effect{Status: db.EffectUnknown}
+				}}, nil
+			}
+			w := worker(t, b, Config{PollInterval: 10 * time.Millisecond}, registry)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { _, err := w.Execute(ctx, "t", "r"); done <- err }()
+			require.Eventually(t, func() bool {
+				r, err := b.GetJobRun("t", "r")
+				return err == nil && r.Status == db.JobWaiting && r.OwnerID != ""
+			}, 5*time.Second, 5*time.Millisecond)
+			if local {
+				state(t, b, db.JobCommand{Cancel: &db.CancelJob{TenantID: "t", RunID: "r", Reason: "caller stopped waiting"}})
+			} else {
+				state(t, b, db.JobCommand{Signal: &db.SignalJob{TenantID: "t", RunID: "r", EventID: "check", Key: handlers.OperationKey("op-1")}})
+			}
+			select {
+			case err := <-done:
+				require.NoError(t, err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			b.restart(t)
+			run, err := b.GetJobRun("t", "r")
+			require.NoError(t, err)
+			require.Equal(t, db.JobCancelled, run.Status)
+			pool, err := b.GetJobResource("pool")
+			require.NoError(t, err)
+			usage, err := b.GetJobLifecycleUsage("t")
+			require.NoError(t, err)
+			if local {
+				require.EqualValues(t, 1, calls.Load(), "local cancellation must not call the provider again")
+				require.Len(t, pool.Allocations, 1)
+				require.Equal(t, db.ResourceBlocked, pool.Allocations[0].State)
+				require.EqualValues(t, 1, usage.HeldResources)
+				state(t, b, db.JobCommand{ResolveResource: &db.ResolveJobResource{ResourceID: "pool", Epoch: pool.Allocations[0].Epoch, Actor: "operator", Quiescent: true, Reason: "provider independently confirmed termination"}})
+				usage, err = b.GetJobLifecycleUsage("t")
+				require.NoError(t, err)
+			} else {
+				require.EqualValues(t, 2, calls.Load())
+				require.Empty(t, pool.Allocations)
+			}
+			require.Zero(t, usage.HeldResources)
+		})
+	}
+}

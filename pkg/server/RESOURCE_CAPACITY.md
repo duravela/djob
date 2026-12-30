@@ -132,7 +132,11 @@ constrained capacity, keep `release_on_wait` false. Use release waits
 only when the released capacity is safe for another caller to consume.
 
 An expired owner or an unknown outcome keeps its pooled unit blocked,
-even if the local driver reported quiescence. Established capacity-one
+even if the local driver reported quiescence. Local cancellation after
+an action also retains the unit. The job can be `cancelled` while its
+provider is still working. A handler reporting provider-confirmed
+cancellation without local cancellation intent can release a quiescent
+unit normally. Established capacity-one
 cleanup rules are unchanged. Resolving the job's outcome, recovering a
 blocked epoch and reopening admission are three separate decisions.
 An operator who verified that allocation 7 has stopped can use **Confirm
