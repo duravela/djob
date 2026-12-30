@@ -135,6 +135,11 @@ func (s *Store) ListPendingJobReceiptCompactions(after []byte, limit int) (db.Jo
 	defer s.mu.RUnlock()
 	return s.db.ListPendingJobReceiptCompactions(after, limit)
 }
+func (s *Store) ListJobReceiptRetentionCandidates(cutoff time.Time, cursor db.JobReceiptRetentionCursor, limit int) (db.JobReceiptRetentionPage, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.db.ListJobReceiptRetentionCandidates(cutoff, cursor, limit)
+}
 func (s *Store) GetJobRetention(tenant string) (*db.JobRetentionPolicy, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

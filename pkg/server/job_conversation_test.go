@@ -24,12 +24,6 @@ func TestConversationClientKeepsGatewayAcrossTurns(t *testing.T) {
 	cfg := apiTestConfig(t.TempDir())
 	cfg.APIAuth = genericCredentials()
 	cfg.JobDispatch.PollInterval = 5 * time.Millisecond
-	var contended atomic.Bool
-	cfg.JobWorker.OnExecution = func(o jobs.ExecutionObservation) {
-		if o.Result == "not_admitted" {
-			contended.Store(true)
-		}
-	}
 	cfg.JobRegistry = func(backend JobBackend) (jobs.Registry, error) {
 		r := jobs.Builtins()
 		r.Drivers[jobs.Version{Name: "gateway", Version: "1"}] = jobs.GatewayFactory(backend, gateway.Factory, func(_ db.JobBinding, a jobs.Action) (string, []byte, error) {
@@ -108,9 +102,22 @@ func TestConversationClientKeepsGatewayAcrossTurns(t *testing.T) {
 	require.ErrorAs(t, err, &apiErr)
 	require.Equal(t, http.StatusForbidden, apiErr.StatusCode)
 
-	// Wait for an actual competing claim while no gateway call is active.
+	// Fresh discovery suppresses busy claims. Simulate an already-issued
+	// discovery result and prove the replicated claim still refuses it.
 	launchAPI(t, c, "beta", "poll", "contender")
-	require.Eventually(t, contended.Load, 3*time.Second, 5*time.Millisecond)
+	ready, err := s.application.Store.ListDispatchJobs(nil, 16, nil)
+	require.NoError(t, err)
+	require.Empty(t, ready.Entries)
+	at := time.Now().UTC()
+	denied, err := s.application.Store.ProposeStateCommand(ctx, db.StateCommand{
+		RequestID: "contending-claim", At: at, Job: &db.JobCommand{Claim: &db.ClaimJob{
+			JobOwner:   db.JobOwner{TenantID: "beta", RunID: "contender", OwnerID: "racing-worker", AttemptID: "race"},
+			LeaseUntil: at.Add(time.Minute),
+		}},
+	})
+	require.Error(t, err)
+	require.NotNil(t, denied.Rejection)
+	require.Equal(t, "resource_busy", denied.Rejection.Code)
 	require.Equal(t, fake.Stats{Started: 1, MaxActive: 1}, gateway.Stats())
 	reply, err := client.Reply(ctx, "session", 1)
 	require.NoError(t, err)

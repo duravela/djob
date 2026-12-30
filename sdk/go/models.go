@@ -85,6 +85,8 @@ type JobAction struct {
 	Error        string
 	AuthorizedAt time.Time
 	FinishedAt   time.Time
+	// SessionLost prevents further work even when Status records a known effect.
+	SessionLost bool `json:",omitempty"`
 }
 
 // State is logical application state. Sockets and driver sessions are local to

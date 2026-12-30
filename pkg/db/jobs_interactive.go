@@ -204,7 +204,7 @@ func parkJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c ParkJob, r *JobResult)
 	if !pausePending(run) || run.Status == JobPaused {
 		return reject("not_ready", "pause is not pending")
 	}
-	if a := run.PendingAction; a != nil && (a.Status == EffectAuthorized || a.Status == EffectUnknown) {
+	if actionBlocksContinuation(run.PendingAction) {
 		return reject("effect_uncertain", "cannot pause across an unresolved effect")
 	}
 	before := *run

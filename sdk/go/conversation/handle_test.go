@@ -152,3 +152,78 @@ func TestHandleRejectsMalformedRequestsBeforeSending(t *testing.T) {
 		t.Fatal("accepted oversized page")
 	}
 }
+
+func TestAwaitResultPreservesStatusAndStepAcrossReplicaLag(t *testing.T) {
+	const record = `{"reference":{"kind":"RUN","tenant_id":"t","id":"r"},"run":{"id":"r","definition":{"id":"d","revision":"1"},"summary":%t,"step":"%d","status":%q,"result":%q,"error":%q}}`
+	for _, status := range []djob.JobStatus{djob.JobSucceeded, djob.JobFailed, djob.JobCancelled, djob.JobUnknown} {
+		t.Run(string(status), func(t *testing.T) {
+			var calls atomic.Int32
+			h := handleFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				summary := n%2 == 1
+				if (summary && r.URL.Path != "/api/jobs/v1/get") || (!summary && r.URL.Path != "/api/jobs/v1/result") {
+					t.Errorf("unexpected request %s", r.URL.Path)
+				}
+				switch n {
+				case 1, 5:
+					fmt.Fprintf(w, record, true, 4, status, "", "")
+				case 2, 3, 4:
+					fmt.Fprintf(w, record, summary, 3, "unknown", "", "old")
+				case 6:
+					fmt.Fprintf(w, record, false, 4, status, "ZGF0YQ==", "details")
+				default:
+					http.Error(w, "too many reads", 500)
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			out, err := h.AwaitResult(ctx)
+			if err != nil || out.Status != status || out.ID != "r" || out.Step != 4 || out.Definition.ID != "d" || out.Definition.Revision != 1 || string(out.Result) != "data" || out.Error != "details" || calls.Load() != 6 {
+				t.Fatalf("AwaitResult returned %+v, %v in %d calls", out, err, calls.Load())
+			}
+		})
+	}
+}
+
+func TestAwaitResultChecksIdentityAndStopsOnErrors(t *testing.T) {
+	const record = `{"reference":{"kind":"RUN","tenant_id":%q,"id":"r"},"run":{"id":%q,"definition":{"id":"d","revision":"%d"},"summary":%t,"step":"1","status":"succeeded"}}`
+	for _, tc := range []struct {
+		name, tenant, id string
+		revision         int
+		summary          bool
+	}{
+		{"tenant", "other", "r", 1, false},
+		{"run", "t", "other", 1, false},
+		{"definition", "t", "r", 2, false},
+		{"summary", "t", "r", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := handleFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/jobs/v1/get" {
+					fmt.Fprintf(w, record, "t", "r", 1, true)
+					return
+				}
+				fmt.Fprintf(w, record, tc.tenant, tc.id, tc.revision, tc.summary)
+			})
+			if _, err := h.AwaitResult(t.Context()); err == nil {
+				t.Fatal("accepted inconsistent outcome")
+			}
+		})
+	}
+	h := handleFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/jobs/v1/get" {
+			fmt.Fprintf(w, record, "t", "r", 1, true)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	var apiErr *APIError
+	if _, err := h.AwaitResult(t.Context()); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+		t.Fatalf("unexpected error %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := h.AwaitResult(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("unexpected cancellation %v", err)
+	}
+}

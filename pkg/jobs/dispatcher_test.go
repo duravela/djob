@@ -174,9 +174,23 @@ func TestDispatchCloseWaitsForDriverAndCleanup(t *testing.T) {
 	require.Equal(t, db.ResourceAvailable, resource.State)
 }
 
+type staleDispatchPage struct {
+	*faultBackend
+	page db.JobRecordPage
+}
+
+func (b staleDispatchPage) ListDispatchJobs([]byte, int, []string) (db.JobRecordPage, error) {
+	return b.page, nil
+}
+
 func TestAdmissionRejectionDoesNotCreateImmediateRetryLoop(t *testing.T) {
 	b := newBackend(t)
 	setupAction(t, b, true)
+	// Capture an eligible page before the competing claim. Fresh pages now
+	// skip the busy device, but a stale page must still reach a real rejection.
+	page, err := b.ListDispatchJobs(nil, 1, nil)
+	require.NoError(t, err)
+	require.Len(t, page.Entries, 1)
 	resource := state(t, b, db.JobCommand{Launch: &db.LaunchJob{TenantID: "t", DefinitionID: "job", DefinitionRevision: 1, RunID: "holder"}}).Job.Run
 	state(t, b, db.JobCommand{Claim: &db.ClaimJob{JobOwner: db.JobOwner{TenantID: "t", RunID: resource.ID, AttemptID: "holder", OwnerID: "holder"}, LeaseUntil: time.Now().Add(time.Minute)}})
 	claims := make(chan struct{}, 16)
@@ -187,7 +201,7 @@ func TestAdmissionRejectionDoesNotCreateImmediateRetryLoop(t *testing.T) {
 		return nil
 	}}
 	registry := Registry{Handlers: map[Version]Handler{{Name: "job", Version: "1"}: oneAction}, Drivers: map[Version]DriverFactory{{Name: "test", Version: "1"}: func(db.JobRun) (Driver, error) { return nil, errors.New("must not create a driver") }}}
-	d, err := NewDispatcher(fault, DispatchConfig{PollInterval: time.Hour}, Config{}, registry)
+	d, err := NewDispatcher(staleDispatchPage{faultBackend: fault, page: page}, DispatchConfig{PollInterval: time.Hour}, Config{}, registry)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

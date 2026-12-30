@@ -156,7 +156,7 @@ job, err := client.Attach(ctx, "report-42")
 if err != nil {
     return err
 }
-final, err := job.Await(ctx)
+final, err := job.AwaitResult(ctx)
 if err != nil {
     return err
 }
@@ -168,8 +168,11 @@ return consume(final.Result)
 
 `Status` retrieves a summary. `Inspect` includes checkpoint and result bytes.
 `Await` polls summaries every 250 ms and fetches the full terminal record.
+`AwaitResult` follows the same polling and identity checks, then retrieves
+only the outcome. Both keep the highest step observed during that wait, so a
+stale follower cannot replace a resolution with a lower-step `unknown`.
 `AwaitReply` waits for one action outcome and returns `ErrNoReply` if the run
-ends before authorizing that action. Both stop on API errors or caller context
+ends before authorizing that action. All waits stop on API errors or caller context
 cancellation. Only an explicit `Cancel` requests job cancellation. A paused or
 waiting run can outlive client deadlines. Its [engine deadline](LIFECYCLE_API.md)
 still applies when all clients disconnect.
@@ -184,3 +187,41 @@ Retention and purge apply to these records.
 [The end-to-end test](../../../pkg/server/job_handles_test.go) exercises a
 dropped wait, reattachment under a reader credential, a callback, terminal
 results and paginated history.
+
+## Large terminal results
+
+The Jobs API budgets 3 MiB of protobuf per record, including metadata. A
+1 MiB input, 1 MiB checkpoint and 1 MiB result can each fit individually
+while their combined record exceeds that budget. A full read then returns
+HTTP 429. Use `AwaitResult` even for jobs without action history.
+
+The controller's `POST /api/jobs/v1/result` JSON read accepts the same
+run reference as `/get`. Supply a reader credential for the tenant and
+`Content-Type: application/json`. Omit `summary`.
+
+```json
+{"reference":{"kind":"RUN","tenant_id":"alpha","id":"report-42"}}
+```
+
+The response carries the run reference, ID, pinned definition identity and
+handler version, status, step, error and base64 result. Other run fields
+have their protobuf defaults. Check status before using the result. A
+direct read can see an active run or a lagging replica. The same admission,
+authorization, size and retention rules as `/get` apply. Existing full reads
+and gRPC messages are unchanged. Upgrade the controller before using this
+HTTP endpoint. An older controller can return HTTP 404.
+
+## Handling HTTP 429
+
+Use `errors.As(err, &apiErr)` with `var apiErr *conversation.APIError`.
+On HTTP 429, `apiErr.RetryAfter` exposes the controller's positive
+`Retry-After` delay in seconds as a Go `time.Duration`. The client does
+not retry on its own. A temporary [ingress refusal](../../../pkg/server/INGRESS.md)
+creates no durable receipt. Wait at least that duration, add jitter, and
+repeat the original request within the caller's deadline. Preserve the
+request ID, timestamp, target and payload.
+
+Zero means no usable hint, including missing, invalid or multiple headers.
+Do not treat that response as a transient ingress refusal. A committed
+quota refusal will replay its original rejection. A response-size refusal
+requires a smaller read.

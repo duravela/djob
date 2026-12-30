@@ -236,7 +236,7 @@ func noJobChannelReservation(tx *bbolt.Tx, channel *CommunicationChannel) error 
 	return nil
 }
 
-func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult) error {
+func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, version uint32) error {
 	c := command.Job.normalized()
 	s := jobChanges{}
 	r := &JobResult{}
@@ -263,7 +263,7 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult) erro
 	case c.PutRetention != nil:
 		err = putJobRetention(tx, &s, *c.PutRetention, r)
 	case c.Purge != nil:
-		err = purgeJob(tx, &s, command, *c.Purge, r)
+		err = purgeJob(tx, &s, command, *c.Purge, r, version)
 	case c.PutLimits != nil:
 		err = putJobLimits(tx, &s, *c.PutLimits, r)
 	case c.Activate != nil:

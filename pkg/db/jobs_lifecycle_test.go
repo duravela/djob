@@ -46,14 +46,20 @@ func TestLifecycleVersionClockAndAdoption(t *testing.T) {
 	stamped := start
 	stamped.JobObservedAt = h.at
 	require.Equal(t, JobCommandVersion, start.CommandVersion())
-	require.Equal(t, JobLifecycleCommandVersion, stamped.CommandVersion())
+	require.Equal(t, JobRecoveryCommandVersion, stamped.CommandVersion())
 	before, _ := start.Fingerprint()
 	after, _ := stamped.Fingerprint()
 	require.Equal(t, before, after)
 	result := h.db.ApplyEntries([]commit.Entry{logEntry(t, h.index+1, Command{Type: CmdState, Version: 27, State: &stamped})})
 	require.ErrorContains(t, result.Error, "requires version 28")
 	require.Equal(t, h.index, h.db.LastAppliedIndex())
-	accepted := h.ok(stamped)
+	// Replay the v28 envelope as it was written, before the v29 retry.
+	h.index++
+	result = h.db.ApplyEntries([]commit.Entry{logEntry(t, h.index, Command{Type: CmdState, Version: JobLifecycleCommandVersion, State: &stamped})})
+	require.NoError(t, result.Error)
+	require.Len(t, result.StateResults, 1)
+	accepted := result.StateResults[0]
+	require.NoError(t, accepted.Err())
 	l := accepted.Job.Run.Lifecycle
 	require.NotNil(t, l)
 	require.Equal(t, "finite", l.Policy.Class)
@@ -194,6 +200,7 @@ func TestLifecycleExpiryWinsSettlementRace(t *testing.T) {
 			}
 			final := h.ok(jc(cmd)).Job.Run
 			require.True(t, final.Lifecycle.Stopped)
+			require.Equal(t, "lifetime", final.Lifecycle.ExpiryCause)
 			require.Equal(t, JobUnknown, final.Status)
 			require.Empty(t, final.OwnerID)
 			require.EqualValues(t, 1, lifeUsage(h).Pending)

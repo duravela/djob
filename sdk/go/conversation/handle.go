@@ -85,18 +85,18 @@ type Snapshot struct {
 }
 
 // Status reads a lightweight summary for any handler.
-func (h *Handle) Status(ctx context.Context) (Snapshot, error) { return h.snapshot(ctx, true) }
+func (h *Handle) Status(ctx context.Context) (Snapshot, error) { return h.snapshot(ctx, "get", true) }
 
 // Inspect includes the handler checkpoint and result.
-func (h *Handle) Inspect(ctx context.Context) (Snapshot, error) { return h.snapshot(ctx, false) }
+func (h *Handle) Inspect(ctx context.Context) (Snapshot, error) { return h.snapshot(ctx, "get", false) }
 
-func (h *Handle) snapshot(ctx context.Context, summary bool) (Snapshot, error) {
+func (h *Handle) snapshot(ctx context.Context, path string, summary bool) (Snapshot, error) {
 	ref := reference{Kind: "RUN", Tenant: h.client.tenant, ID: h.runID}
 	var out struct {
 		Reference reference `json:"reference"`
 		Run       Snapshot  `json:"run"`
 	}
-	if err := h.client.post(ctx, "get", map[string]any{"reference": ref, "summary": summary}, &out); err != nil {
+	if err := h.client.post(ctx, path, map[string]any{"reference": ref, "summary": summary}, &out); err != nil {
 		return Snapshot{}, err
 	}
 	r := out.Run
@@ -113,17 +113,58 @@ func (h *Handle) snapshot(ctx context.Context, summary bool) (Snapshot, error) {
 // unknown outcomes. Check Status before using Result. Errors stop the wait
 // without mutating the job. Callers should supply a context with a deadline.
 func (h *Handle) Await(ctx context.Context) (Snapshot, error) {
+	return h.await(ctx, "get")
+}
+
+// Outcome contains the terminal result without the input, checkpoint or driver
+// configuration. Unknown still requires reconciliation.
+type Outcome struct {
+	ID         string
+	Definition Definition
+	Status     djob.JobStatus
+	Step       uint64
+	Result     []byte
+	Error      string
+}
+
+// AwaitResult polls summaries and reads only the outcome once terminal. Use it
+// when the combined record could exceed the Jobs API response limit. Check
+// Status before consuming Result. Cancelling ctx only stops the wait.
+func (h *Handle) AwaitResult(ctx context.Context) (Outcome, error) {
+	s, err := h.await(ctx, "result")
+	if err != nil {
+		return Outcome{}, err
+	}
+	return Outcome{ID: s.ID, Definition: s.Definition, Status: s.Status, Step: s.Step, Result: s.Result, Error: s.Error}, nil
+}
+
+func (h *Handle) await(ctx context.Context, path string) (Snapshot, error) {
 	var minStep uint64
+	var pinned Definition
 	return poll(ctx, func() (Snapshot, bool, error) {
 		s, err := h.Status(ctx)
-		minStep = max(minStep, s.Step)
-		if err != nil || !s.Status.Terminal() {
+		if err != nil {
 			return Snapshot{}, false, err
+		}
+		if pinned.ID == "" {
+			pinned = s.Definition
+		} else if pinned != s.Definition {
+			return Snapshot{}, false, fmt.Errorf("run definition changed while waiting")
+		}
+		minStep = max(minStep, s.Step)
+		if !s.Status.Terminal() {
+			return Snapshot{}, false, nil
 		}
 		// Resolution advances the step. A lagging replica can still report
 		// the earlier terminal unknown, even across consecutive polls.
-		s, err = h.Inspect(ctx)
-		return s, s.Status.Terminal() && s.Step >= minStep, err
+		s, err = h.snapshot(ctx, path, false)
+		if err != nil {
+			return Snapshot{}, false, err
+		}
+		if s.Definition != pinned {
+			return Snapshot{}, false, fmt.Errorf("outcome does not match pinned definition")
+		}
+		return s, s.Status.Terminal() && s.Step >= minStep, nil
 	})
 }
 

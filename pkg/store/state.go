@@ -20,7 +20,7 @@ func (s *Store) ProposeStateCommand(ctx context.Context, command db.StateCommand
 	if j := command.Job; j != nil && (j.Lifecycle != nil || j.ExpireLifecycle != nil || j.Launch != nil || j.Control != nil ||
 		j.Activate != nil || j.Materialize != nil || j.Claim != nil || j.Renew != nil || j.Advance != nil ||
 		j.CompleteAction != nil || j.Park != nil || j.Yield != nil || j.Cancel != nil || j.Signal != nil ||
-		j.Wake != nil || j.Expire != nil || j.Resolve != nil) {
+		j.Wake != nil || j.Expire != nil || j.Resolve != nil || j.Purge != nil) {
 		// The API timestamp is a retry identity and may be historical.
 		// Only the controller clock may grant new lifecycle time.
 		command.JobObservedAt = time.Now().UTC()

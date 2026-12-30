@@ -222,12 +222,25 @@ func (s *jobsServer) commitJobMutation(ctx context.Context, meta *jp.Command, re
 }
 
 func (s *jobsServer) Get(ctx context.Context, q *jp.GetRequest) (*jp.Record, error) {
+	return s.getJobRecord(ctx, q, false)
+}
+
+// The HTTP result projection uses the same authorization, admission and record
+// checks as Get. Apply the response budget to the requested fields only.
+func (s *jobsServer) getJobResult(ctx context.Context, q *jp.GetRequest) (*jp.Record, error) {
+	return s.getJobRecord(ctx, q, true)
+}
+
+func (s *jobsServer) getJobRecord(ctx context.Context, q *jp.GetRequest, resultOnly bool) (*jp.Record, error) {
 	p, err := s.authenticate(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if q == nil || q.Reference == nil {
 		return nil, status.Error(codes.InvalidArgument, "record reference is required")
+	}
+	if resultOnly && (q.Reference.Kind != jp.Kind_RUN || q.Summary) {
+		return nil, status.Error(codes.InvalidArgument, "expected a run reference without summary")
 	}
 	r := proto.Clone(q.Reference).(*jp.Reference)
 	global := r.Kind == jp.Kind_RESOURCE || (r.Kind == jp.Kind_RESOLUTION && r.TenantId == "" && p.tenantID == "")
@@ -273,6 +286,17 @@ func (s *jobsServer) Get(ctx context.Context, q *jp.GetRequest) (*jp.Record, err
 			return nil, status.Error(codes.NotFound, "resolution does not exist")
 		}
 		out.Reference, out.GetResolution().RequestId = r, r.Id
+	}
+	if resultOnly {
+		run := out.GetRun()
+		if run == nil || run.Id != r.Id || run.Definition == nil {
+			return nil, status.Error(codes.Internal, "run does not match request")
+		}
+		d := run.Definition
+		out.Value = &jp.Record_Run{Run: &jp.Run{
+			Id: run.Id, Step: run.Step, Status: run.Status, Result: run.Result, Error: run.Error,
+			Definition: &jp.Definition{Id: d.Id, Revision: d.Revision, Handler: d.Handler, HandlerVersion: d.HandlerVersion},
+		}}
 	}
 	if proto.Size(out) > maxJobReplyBytes {
 		return nil, status.Error(codes.ResourceExhausted, "record exceeds response budget; request a summary and inspect actions separately")
@@ -469,6 +493,7 @@ func (s *jobsServer) HTTPHandler() http.Handler {
 	}
 	mux.HandleFunc("POST /api/jobs/v1/mutate", jsonRPC(func() *jp.MutationRequest { return new(jp.MutationRequest) }, s.Mutate, func(r *http.Request, _ *jp.MutationRequest) error { return bind(r) }))
 	mux.HandleFunc("POST /api/jobs/v1/get", jsonRPC(func() *jp.GetRequest { return new(jp.GetRequest) }, s.Get, func(r *http.Request, _ *jp.GetRequest) error { return bind(r) }))
+	mux.HandleFunc("POST /api/jobs/v1/result", jsonRPC(func() *jp.GetRequest { return new(jp.GetRequest) }, s.getJobResult, func(r *http.Request, _ *jp.GetRequest) error { return bind(r) }))
 	mux.HandleFunc("POST /api/jobs/v1/list", jsonRPC(func() *jp.ListRequest { return new(jp.ListRequest) }, s.List, func(r *http.Request, _ *jp.ListRequest) error { return bind(r) }))
 	return JobsHTTPHandler(mux)
 }

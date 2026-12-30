@@ -87,7 +87,9 @@ For example, a service submits an export and receives HTTP 202. The [operation h
 
 [Interactive jobs](sdk/go/conversation/INTERACTIONS.md) have a [bounded lifecycle](sdk/go/conversation/LIFECYCLES.md). By default a new run gets 24 hours, with earlier stops after six hours without progress, one hour paused or 30 minutes continuously holding a resource. A worker heartbeat extends none of these clocks. Operators can [inspect, extend eligible grants and revoke work](sdk/go/conversation/LIFECYCLE_API.md). [API admission limits](pkg/server/INGRESS.md) reserve capacity for cancellation and recovery.
 
-**Upgrade all controllers before resuming job traffic.** Ordinary run mutations, scheduled launches and worker transitions can activate Raft command version 28 and database format 21. Existing runs retain their behavior until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
+Use [AwaitResult](sdk/go/conversation/README.md#large-terminal-results) for large terminal payloads. The SDK exposes temporary [retry hints](sdk/go/conversation/README.md#handling-http-429) without retrying mutations. The dispatcher skips occupied devices and the engine [records why a grant expired](sdk/go/conversation/LIFECYCLES.md#expiry-diagnostics). Full receipts remain available after primary cleanup unless an operator explicitly compacts them or enables [automatic receipt retention](pkg/scheduler/RECEIPT_RETENTION.md).
+
+**Upgrade all controllers before resuming job traffic.** Run mutations, scheduled launches, worker transitions and purges can activate Raft command version 29 and database format 22. Ungoverned runs remain outside lifecycle accounting until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
 
 ## What survives a failure
 

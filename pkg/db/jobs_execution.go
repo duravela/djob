@@ -61,7 +61,7 @@ func claimJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c ClaimJob, r *JobResul
 		return err
 	}
 	before := *run
-	if run.Status != JobReady || run.OwnerID != "" || run.CancelRequested {
+	if run.Status != JobReady || run.OwnerID != "" || run.CancelRequested || (run.PendingAction != nil && run.PendingAction.SessionLost) {
 		return reject("not_ready", "job is not ready to claim")
 	}
 	if at.Before(run.LastTransition) {
@@ -207,13 +207,19 @@ func renewJob(tx *bbolt.Tx, s *jobChanges, at time.Time, c RenewJob, r *JobResul
 	return nil
 }
 
+// Even a confirmed effect cannot authorize another decision after the driver
+// lost its session. Keep the owner available for cleanup and unknown completion.
+func actionBlocksContinuation(a *JobAction) bool {
+	return a != nil && (a.Status == EffectAuthorized || a.Status == EffectUnknown || a.SessionLost)
+}
+
 func yieldJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c YieldJob, r *JobResult) error {
 	at := cmd.At
 	run, err := ownedJob(tx, c.JobOwner, at)
 	if err != nil {
 		return err
 	}
-	if len(run.Resources) != 0 || (run.PendingAction != nil && (run.PendingAction.Status == EffectAuthorized || run.PendingAction.Status == EffectUnknown)) {
+	if len(run.Resources) != 0 || actionBlocksContinuation(run.PendingAction) {
 		return reject("effect_uncertain", "only a resource-free checkpoint with known effects can yield")
 	}
 	before := *run
@@ -273,7 +279,7 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c AdvanceJob, r *
 	if len(c.State) > 1<<20 || len(c.Input) > 1<<20 || len(c.Result) > 1<<20 || len(c.Error) > 4096 {
 		return reject("invalid", "checkpoint, action, and result limits exceeded")
 	}
-	if run.PendingAction != nil && (run.PendingAction.Status == EffectAuthorized || run.PendingAction.Status == EffectUnknown) {
+	if actionBlocksContinuation(run.PendingAction) {
 		if run.PendingAction.Status == EffectAuthorized || c.Kind != JobComplete || c.Status != JobUnknown {
 			return reject("effect_uncertain", "an unresolved effect cannot be replayed or hidden by a new checkpoint")
 		}
@@ -420,6 +426,7 @@ func completeJobAction(tx *bbolt.Tx, s *jobChanges, at time.Time, c CompleteJobA
 	}
 	action := *run.PendingAction
 	action.Status, action.Result, action.Error, action.FinishedAt = c.Status, bytes.Clone(c.Result), c.Error, at
+	action.SessionLost = c.SessionLost
 	run.PendingAction, run.LastTransition = &action, at
 	s.put(jobActionsBucket, jobActionKey(run.TenantID, run.ID, c.Sequence), &action)
 	saveJobRun(s, &before, run)
@@ -594,7 +601,7 @@ func expireJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ExpireJob, r *Jo
 	}
 	before := *run
 	stopIfElapsed(run, cmd)
-	unsafe := (run.Lifecycle != nil && run.Lifecycle.Stopped && run.ActionCount > 0) || len(run.Resources) != 0 || (run.PendingAction != nil && (run.PendingAction.Status == EffectAuthorized || run.PendingAction.Status == EffectUnknown))
+	unsafe := (run.Lifecycle != nil && run.Lifecycle.Stopped && run.ActionCount > 0) || len(run.Resources) != 0 || actionBlocksContinuation(run.PendingAction)
 	if err := releaseJobResources(tx, s, run, at, false, true); err != nil {
 		return err
 	}
@@ -606,7 +613,9 @@ func expireJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ExpireJob, r *Jo
 	}
 	run.Status, run.LastTransition = JobReady, at
 	run.ReadySince = at
-	if unsafe {
+	if run.PendingAction != nil && run.PendingAction.SessionLost {
+		run.Status, run.Error = JobUnknown, "driver session could not continue"
+	} else if unsafe {
 		run.Status, run.Error = JobUnknown, "ownership expired; remote effects or session state may be uncertain"
 	} else if run.CancelRequested {
 		run.Status = JobCancelled

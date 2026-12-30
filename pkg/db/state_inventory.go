@@ -47,6 +47,7 @@ const (
 	InventoryOwned
 	InventoryDraining
 	InventoryBlocked
+	InventoryPaused
 	StateInventoryStateCount
 )
 
@@ -61,7 +62,7 @@ func (s StateInventoryState) String() string {
 	if s < 0 || s >= StateInventoryStateCount {
 		return ""
 	}
-	return [...]string{"ready", "running", "waiting", "retry_wait", "succeeded", "failed", "cancelled", "expired", "unknown", "available", "owned", "draining", "blocked"}[s]
+	return [...]string{"ready", "running", "waiting", "retry_wait", "succeeded", "failed", "cancelled", "expired", "unknown", "available", "owned", "draining", "blocked", "paused"}[s]
 }
 
 // States returns only the fixed states valid for this kind, never labels taken
@@ -71,7 +72,7 @@ func (k StateInventoryKind) States() []StateInventoryState {
 	case InventoryGatewayRuns:
 		return []StateInventoryState{InventoryReady, InventoryRunning, InventoryRetryWait, InventorySucceeded, InventoryFailed, InventoryCancelled, InventoryExpired, InventoryUnknown}
 	case InventoryGenericRuns:
-		return []StateInventoryState{InventoryReady, InventoryRunning, InventoryWaiting, InventorySucceeded, InventoryFailed, InventoryCancelled, InventoryUnknown}
+		return []StateInventoryState{InventoryReady, InventoryRunning, InventoryWaiting, InventoryPaused, InventorySucceeded, InventoryFailed, InventoryCancelled, InventoryUnknown}
 	case InventoryChannels:
 		return []StateInventoryState{InventoryAvailable, InventoryOwned, InventoryDraining, InventoryBlocked}
 	case InventoryResources:
@@ -96,6 +97,7 @@ type ReleaseInventory struct {
 }
 
 type StateInventory struct {
+	Expiries     [len(expiryCauses)]uint64
 	Releases     ReleaseInventory
 	AppliedIndex uint64
 	Kinds        [StateInventoryKindCount]StateInventorySample
@@ -172,6 +174,14 @@ func (q *DB) StateInventory(ctx context.Context, limit int) (StateInventory, err
 	}
 	stats := StateInventory{AppliedIndex: q.lastAppliedIndex}
 	err := q.db.View(func(tx *bbolt.Tx) error {
+		// Exact aggregate counters, independent of the primary scan limit.
+		for i, name := range expiryCauses {
+			n, err := expiryCount(tx, name)
+			if err != nil {
+				return err
+			}
+			stats.Expiries[i] = n
+		}
 		for kind, name := range [...][]byte{runsBucket, jobRunsBucket, channelsBucket, jobResourcesBucket} {
 			b := tx.Bucket(name)
 			if b == nil {

@@ -98,6 +98,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	jobOperationTimeout := flags.Duration("jobs-operation-timeout", 10*time.Second, "Maximum duration of a generic job action (1ms..1h)")
 	jobConcurrency := flags.Int("jobs-concurrency", 16, "Maximum generic job attempts executing on this process")
 	jobsPerTenant := flags.Int("jobs-per-tenant", 1, "Maximum generic job attempts per tenant on this process")
+	receiptRetention := flags.Duration("jobs-receipt-retention", 0, "Compact governed run receipts across all tenants after this duration from primary cleanup (0 keeps full receipts)")
 	jobIngress := server.DefaultJobIngressConfig()
 	for scope, limit := range map[string]*server.JobIngressLimit{
 		"global": &jobIngress.Global, "tenant": &jobIngress.Tenant, "subject": &jobIngress.Subject,
@@ -155,6 +156,9 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	}
 	if *jobConcurrency < 1 || *jobConcurrency > 1024 || *jobsPerTenant < 1 || *jobsPerTenant > *jobConcurrency {
 		return fmt.Errorf("generic job concurrency must be in 1..1024 and per-tenant concurrency must fit within it")
+	}
+	if *receiptRetention < 0 {
+		return fmt.Errorf("--jobs-receipt-retention must be nonnegative")
 	}
 	if err := server.ValidateJobIngressConfig(jobIngress); err != nil {
 		return err
@@ -298,6 +302,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	cfg.Deadlines.OnError = func(err error) { logger.Error("run expiry failed", zap.Error(err)) }
 	cfg.Retries.OnError = func(err error) { logger.Error("retry promotion failed", zap.Error(err)) }
 	cfg.Ownership.OnError = func(err error) { logger.Error("ownership expiry failed", zap.Error(err)) }
+	cfg.JobRetention.ReceiptKeepFor = *receiptRetention
 	cfg.JobRetention.OnError = func(err error) { logger.Error("job retention failed", zap.Error(err)) }
 	cfg.JobTriggers.OnError = func(err error) { logger.Error("generic trigger materialization failed", zap.Error(err)) }
 	cfg.JobMaintenance.OnError = func(err error) { logger.Error("generic job maintenance failed", zap.Error(err)) }

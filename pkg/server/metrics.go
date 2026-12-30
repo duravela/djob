@@ -72,6 +72,7 @@ func newRuntimeMetrics(s *topLevelServer) *runtimeMetrics {
 	m.consoleSessions = newConsoleSessionMetrics(m.registry)
 	m.executions = newExecutionMetrics(m.registry)
 	m.actions = newActionMetrics(m.registry)
+	instrumentReceiptRetention(m.registry, &s.cfg.JobRetention)
 	m.scheduling = newSchedulingMetrics(m.registry)
 	return m
 }

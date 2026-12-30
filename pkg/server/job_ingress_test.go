@@ -155,6 +155,7 @@ func TestJobIngressSharedAcrossTransportsAndRecovery(t *testing.T) {
 		"/api/jobs/v1/mutate":       string(input),
 		"/djob.jobs.v1.Jobs/Mutate": string(input),
 		"/api/jobs/v1/get":          `{"reference":{"kind":"RUN","id":"r"}}`,
+		"/api/jobs/v1/result":       `{"reference":{"kind":"RUN","id":"r"}}`,
 		"/api/jobs/v1/list":         `{"kind":"RUN"}`,
 		"/api/jobs/v1/control":      fmt.Sprintf(`{"run_id":"r","command":%s,"change":{"pause":true}}`, meta),
 		"/api/jobs/v1/lifecycle":    `{"run_id":"r"}`,

@@ -71,6 +71,9 @@ type JobLifecycle struct {
 	Elapsed      bool               `json:"elapsed"`
 	Stopped      bool               `json:"stopped"`
 	Reason       string             `json:"reason,omitempty"`
+	// ExpiryCause is immutable once observed. Empty for active, explicitly
+	// revoked and historical grants with no recorded expiry cause.
+	ExpiryCause string `json:"expiry_cause,omitempty"`
 }
 
 // JobLifecycleUsage counts governed runs and charged history in one tenant.

@@ -19,6 +19,9 @@ type ExpireJobLifecycle struct {
 	TenantID, RunID  string
 	ExpectedRevision uint64
 	Deadline         time.Time
+	// CheckClaimBudget requires current proof of an impossible, unowned
+	// ready claim. A regular clock sweep still requires a due deadline.
+	CheckClaimBudget bool `json:",omitempty"`
 }
 
 var (
@@ -272,11 +275,15 @@ func expireLifecycle(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ExpireJobL
 	}
 	l := run.Lifecycle
 	now := lifecycleTime(cmd)
-	if l == nil || l.Stopped || run.Status.Terminal() || l.Revision != c.ExpectedRevision || !l.Deadline.Equal(c.Deadline) || now.Before(l.Deadline) {
+	if l == nil || l.Stopped || run.Status.Terminal() || l.Revision != c.ExpectedRevision || !l.Deadline.Equal(c.Deadline) ||
+		(c.CheckClaimBudget && !exhaustedReadyRun(run)) || (!c.CheckClaimBudget && now.Before(l.Deadline)) {
 		return reject("not_due", "grant or deadline changed or is not due")
 	}
 	before := *run
 	run.Lifecycle = jobCopy(l)
+	if c.CheckClaimBudget && now.Before(l.Deadline) {
+		run.Lifecycle.Elapsed, run.Lifecycle.Deadline = true, now
+	}
 	stopLifecycle(run, now, "job lifecycle expired")
 	saveJobRun(s, &before, run)
 	r.Run = run

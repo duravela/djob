@@ -41,6 +41,8 @@ type JobMaintenance struct {
 	isLeader                   func() bool
 	mu                         sync.Mutex
 	leases, lifecycles, timers []byte
+	upgradeCursor              []byte
+	upgradeComplete            bool
 	prefix                     string
 	sequence                   uint64
 }
@@ -79,6 +81,7 @@ func (s *JobMaintenance) Tick(ctx context.Context, at time.Time) (int, error) {
 	}
 	if !s.isLeader() {
 		s.leases, s.lifecycles, s.timers = nil, nil, nil
+		s.upgradeCursor, s.upgradeComplete = nil, false
 		return 0, nil
 	}
 	expired, err := s.backend.ListExpiredJobClaims(at, s.leases, s.cfg.BatchSize)
@@ -99,14 +102,28 @@ func (s *JobMaintenance) Tick(ctx context.Context, at time.Time) (int, error) {
 	s.leases, s.lifecycles, s.timers = expired.NextCursor, lifecycles.NextCursor, timers.NextCursor
 	changed := 0
 	var failures []error
+	// One bounded pass per leadership tenure handles stranded v28 grants.
+	// Failure cannot block ordinary lease, expiry or timer maintenance.
+	var upgrade db.JobRunPage
+	if reader, ok := s.backend.(interface {
+		ListUnfundedJobClaims([]byte, int) (db.JobRunPage, error)
+	}); ok && !s.upgradeComplete {
+		page, readErr := reader.ListUnfundedJobClaims(s.upgradeCursor, s.cfg.BatchSize)
+		if readErr != nil {
+			failures = append(failures, readErr)
+		} else {
+			upgrade = page
+		}
+	}
 	// Recover abandoned owners and stop overdue work before ordinary wakes.
-	for i, rows := range [][]db.JobRun{expired.Runs, lifecycles.Runs, timers.Runs} {
+	for i, rows := range [][]db.JobRun{expired.Runs, lifecycles.Runs, timers.Runs, upgrade.Runs} {
 		for _, run := range rows {
 			if err := ctx.Err(); err != nil {
 				return changed, err
 			}
 			if !s.isLeader() {
 				s.leases, s.lifecycles, s.timers = nil, nil, nil
+				s.upgradeCursor, s.upgradeComplete = nil, false
 				return changed, errors.Join(failures...)
 			}
 			if s.sequence == ^uint64(0) {
@@ -117,12 +134,12 @@ func (s *JobMaintenance) Tick(ctx context.Context, at time.Time) (int, error) {
 			switch i {
 			case 0:
 				job.Expire = &db.ExpireJob{JobOwner: db.JobOwner{TenantID: run.TenantID, RunID: run.ID, AttemptID: run.AttemptID, OwnerID: run.OwnerID}, LeaseUntil: run.LeaseUntil}
-			case 1:
+			case 1, 3:
 				if run.Lifecycle == nil || run.Lifecycle.Deadline.IsZero() {
 					failures = append(failures, fmt.Errorf("missing job lifecycle deadline"))
 					continue
 				}
-				job.ExpireLifecycle = &db.ExpireJobLifecycle{TenantID: run.TenantID, RunID: run.ID, Deadline: run.Lifecycle.Deadline, ExpectedRevision: run.Lifecycle.Revision}
+				job.ExpireLifecycle = &db.ExpireJobLifecycle{TenantID: run.TenantID, RunID: run.ID, Deadline: run.Lifecycle.Deadline, ExpectedRevision: run.Lifecycle.Revision, CheckClaimBudget: i == 3}
 			case 2:
 				job.Wake = &db.WakeJob{TenantID: run.TenantID, RunID: run.ID, WakeAt: run.WakeAt}
 			}
@@ -167,6 +184,9 @@ func (s *JobMaintenance) Tick(ctx context.Context, at time.Time) (int, error) {
 				s.observeWoken(*job.Wake, result)
 			}
 		}
+	}
+	if len(failures) == 0 && !s.upgradeComplete {
+		s.upgradeCursor, s.upgradeComplete = upgrade.NextCursor, len(upgrade.NextCursor) == 0
 	}
 	return changed, errors.Join(failures...)
 }

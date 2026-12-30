@@ -511,8 +511,22 @@ func (r StateResult) Clone() StateResult {
 }
 
 func (c StateCommand) CommandVersion() uint32 {
-	if j := c.Job; j != nil && (!c.JobObservedAt.IsZero() || j.Lifecycle != nil || j.ExpireLifecycle != nil) {
-		return JobLifecycleCommandVersion
+	return c.versionForEnvelope(CurrentCommandVersion)
+}
+
+// Preserve v28 interpretation of previously replicated observations. Fields
+// introduced in v29 always require v29, even under a mismatched envelope.
+func (c StateCommand) versionForEnvelope(envelope uint32) uint32 {
+	if j := c.Job; j != nil {
+		if j.CompleteAction != nil && j.CompleteAction.SessionLost || j.ExpireLifecycle != nil && j.ExpireLifecycle.CheckClaimBudget {
+			return JobRecoveryCommandVersion
+		}
+		if !c.JobObservedAt.IsZero() || j.Lifecycle != nil || j.ExpireLifecycle != nil {
+			if envelope < JobRecoveryCommandVersion {
+				return JobLifecycleCommandVersion
+			}
+			return JobRecoveryCommandVersion
+		}
 	}
 	if j := c.Job; j != nil && (j.Control != nil || j.Park != nil || j.Advance != nil && j.Advance.ReleaseOnWait) {
 		return InteractiveJobCommandVersion

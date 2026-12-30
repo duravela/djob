@@ -24,6 +24,82 @@ type DispatchConfig struct {
 }
 type dispatchKey struct{ tenant, run string }
 
+// A release is only a hint to rescan. A missed notification costs at most
+// the polling fallback. Backends without notifications retain polling.
+type ResourceChangeSource interface {
+	JobResourceChanges() <-chan struct{}
+}
+
+type claimRetry struct {
+	until time.Time
+	delay time.Duration
+}
+
+const maxClaimBackoff = 5 * time.Second
+
+// Only a conflict between discovery and the replicated claim should need
+// retries. Bound local identities independently of the size of the queue.
+func (d *Dispatcher) retryClaim(key dispatchKey, now time.Time) {
+	if d.retries == nil {
+		d.retries = make(map[dispatchKey]claimRetry)
+	}
+	r, known := d.retries[key]
+	if !known && len(d.retries) >= d.cfg.ScanLimit+d.cfg.MaxConcurrent {
+		// Avoid a full scan under pressure. Evict one hint, never a pending task.
+		for old := range d.retries {
+			delete(d.retries, old)
+			break
+		}
+	}
+	delay := min(maxClaimBackoff, max(2*r.delay, min(time.Second, d.cfg.PollInterval)*2))
+	d.retries[key] = claimRetry{until: now.Add(delay), delay: delay}
+	select {
+	case d.retryChanged <- struct{}{}:
+	default:
+	}
+}
+
+// A release may arrive before the losing dispatcher has backed off. Rearm
+// one timer independently of the polling interval. Consume due wakeups once,
+// retaining the delay for a subsequent conflict on the same identity.
+func (d *Dispatcher) retryTimer(timer *time.Timer) <-chan time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var earliest time.Time
+	for _, r := range d.retries {
+		if r.until.IsZero() {
+			continue
+		}
+		if earliest.IsZero() || r.until.Before(earliest) {
+			earliest = r.until
+		}
+	}
+	if earliest.IsZero() {
+		return nil
+	}
+	timer.Reset(time.Until(earliest))
+	return timer.C
+}
+
+func (d *Dispatcher) consumeRetryWake() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := time.Now()
+	for key, r := range d.retries {
+		if !r.until.IsZero() && !now.Before(r.until) {
+			r.until = time.Time{}
+			d.retries[key] = r
+		}
+	}
+}
+
+func (d *Dispatcher) resourceChanges() <-chan struct{} {
+	if source, ok := d.backend.(ResourceChangeSource); ok {
+		return source.JobResourceChanges()
+	}
+	return nil
+}
+
 // Dispatcher is one bounded execution policy for the step runtime. Its discovery
 // cursor is rebuildable; durable readiness, claims, quotas and resource admission
 // live in the FSM. Other workers and policies can safely contend for those claims.
@@ -36,6 +112,8 @@ type Dispatcher struct {
 	tickMu        sync.Mutex
 	mu            sync.Mutex
 	pending       map[dispatchKey]bool
+	retries       map[dispatchKey]claimRetry
+	retryChanged  chan struct{}
 	activeTenants map[string]int
 	cursor        []byte
 	closed        bool
@@ -67,7 +145,7 @@ func NewDispatcher(backend DispatchBackend, cfg DispatchConfig, execution Config
 		return nil, err
 	}
 	life, cancel := context.WithCancel(context.Background())
-	return &Dispatcher{cfg: cfg, backend: backend, worker: w, life: life, cancel: cancel, pending: make(map[dispatchKey]bool), activeTenants: make(map[string]int), done: make(chan struct{}), wake: make(chan struct{}, 1)}, nil
+	return &Dispatcher{cfg: cfg, backend: backend, worker: w, life: life, cancel: cancel, pending: make(map[dispatchKey]bool), activeTenants: make(map[string]int), done: make(chan struct{}), wake: make(chan struct{}, 1), retryChanged: make(chan struct{}, 1)}, nil
 }
 
 // Tick examines one bounded page. The cursor advances over unavailable or
@@ -124,7 +202,7 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 		key := dispatchKey{run.TenantID, run.ID}
 		// Avoid proposing a rejected claim on every tick while expiry is
 		// queued. Only the FSM can actually expire the grant or allow work.
-		if d.pending[key] || d.activeTenants[run.TenantID] >= d.cfg.MaxPerTenant || lifecycleDue(run) || !d.worker.Supports(*run) {
+		if time.Now().Before(d.retries[key].until) || d.pending[key] || d.activeTenants[run.TenantID] >= d.cfg.MaxPerTenant || lifecycleDue(run) || !d.worker.Supports(*run) {
 			d.mu.Unlock()
 			continue
 		}
@@ -168,6 +246,12 @@ func (d *Dispatcher) execute(key dispatchKey) {
 	}
 	d.mu.Lock()
 	delete(d.pending, key)
+	var rejection *db.CommandRejection
+	if result.Run == nil && errors.As(err, &rejection) && (rejection.Code == "resource_busy" || rejection.Code == "channel_busy" || rejection.Code == "quota_exceeded" || rejection.Code == "lifecycle_limit") {
+		d.retryClaim(key, time.Now())
+	} else {
+		delete(d.retries, key)
+	}
 	d.activeTenants[key.tenant]--
 	if d.activeTenants[key.tenant] == 0 {
 		delete(d.activeTenants, key.tenant)
@@ -220,19 +304,33 @@ func (d *Dispatcher) Close(ctx context.Context) error {
 func (d *Dispatcher) Run(ctx context.Context) error {
 	ticker := time.NewTicker(d.cfg.PollInterval)
 	defer ticker.Stop()
+	timer := time.NewTimer(0)
+	timer.Stop()
+	defer timer.Stop()
 	defer d.Close(context.Background())
 	for {
+		// Subscribe before discovery so release between the read and select
+		// cannot be lost. The channel closes once for the whole cohort.
+		released := d.resourceChanges()
 		_, err := d.Tick(ctx)
 		if err != nil && !errors.Is(err, ErrDispatcherClosed) && ctx.Err() == nil && d.cfg.OnError != nil {
 			d.cfg.OnError(err)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-d.life.Done():
-			return nil
-		case <-ticker.C:
-		case <-d.wake:
+		for {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-d.life.Done():
+				return nil
+			case <-d.retryChanged:
+				continue // Recalculate the timer without another discovery pass.
+			case <-ticker.C:
+			case <-d.wake:
+			case <-released:
+			case <-d.retryTimer(timer):
+				d.consumeRetryWake()
+			}
+			break
 		}
 	}
 }

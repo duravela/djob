@@ -170,6 +170,8 @@ type CompleteJobAction struct {
 	Status   EffectStatus
 	Result   []byte `json:",omitempty"`
 	Error    string
+	// v29. False preserves the original command fingerprint.
+	SessionLost bool `json:",omitempty"`
 }
 
 type SignalJob struct {

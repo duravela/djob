@@ -49,7 +49,7 @@ func (c *cluster) checkStorageReport(i int) {
 		c.t.Fatal(err)
 	}
 	// Launching a governed generic run activates the v28 lifecycle format.
-	if report.Format != 21 || report.AppliedIndex == 0 || report.Records == 0 {
+	if report.Format != 22 || report.AppliedIndex == 0 || report.Records == 0 {
 		c.t.Fatalf("missing checkpoint metadata: %+v", report)
 	}
 	counts := make(map[string]uint64)

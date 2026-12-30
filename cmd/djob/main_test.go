@@ -130,3 +130,10 @@ func TestCLIRejectsJobIngressBoundsBeforeOpeningStorage(t *testing.T) {
 		require.True(t, os.IsNotExist(err))
 	}
 }
+
+func TestCLIRejectsNegativeReceiptRetentionBeforeOpeningStorage(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "unopened")
+	err := run(context.Background(), []string{"--data-dir", dir, "--jobs-receipt-retention=-1s"}, io.Discard)
+	require.ErrorContains(t, err, "--jobs-receipt-retention")
+	require.NoDirExists(t, dir)
+}

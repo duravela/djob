@@ -416,7 +416,9 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 			e.lose()
 			return Result{Run: run}, ErrOwnershipLost
 		}
-		if sessionLost {
+		// Stop immediately even on a lagging read. The committed action also
+		// carries the stop across worker failure and lease expiry.
+		if sessionLost || (run.PendingAction != nil && run.PendingAction.SessionLost) {
 			return finish(run, Decision{Kind: db.JobComplete, State: run.State, Status: db.JobUnknown, Error: "driver session could not continue"}, nil)
 		}
 		if run.Lifecycle != nil && run.Lifecycle.Stopped {
@@ -612,7 +614,7 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 		}
 		recordStarted := time.Now()
 		_, recordErr := e.commit(func(time.Time) db.JobCommand {
-			return db.JobCommand{CompleteAction: &db.CompleteJobAction{JobOwner: e.owner, Sequence: action.Sequence, Status: effect.Status, Result: effect.Data, Error: errorText(effect.Error)}}
+			return db.JobCommand{CompleteAction: &db.CompleteJobAction{JobOwner: e.owner, Sequence: action.Sequence, Status: effect.Status, Result: effect.Data, Error: errorText(effect.Error), SessionLost: sessionLost}}
 		}, false)
 		if observe := w.cfg.OnAction; observe != nil {
 			observe(ActionObservation{

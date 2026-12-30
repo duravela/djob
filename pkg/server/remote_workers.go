@@ -84,6 +84,13 @@ type workerTenantBackend struct {
 	allows       func() bool
 }
 
+func (b workerTenantBackend) JobResourceChanges() <-chan struct{} {
+	if source, ok := b.workerBackend.(jobs.ResourceChangeSource); ok {
+		return source.JobResourceChanges()
+	}
+	return nil
+}
+
 func (b workerTenantBackend) ListDispatchJobs(after []byte, limit int, excluded []string) (db.JobRecordPage, error) {
 	if b.allows != nil && !b.allows() {
 		return db.JobRecordPage{}, nil

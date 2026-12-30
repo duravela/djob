@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -70,6 +71,10 @@ type Reply struct {
 type APIError struct {
 	StatusCode int
 	Message    string `json:"message"`
+	// RetryAfter reports a positive Retry-After delay in seconds from a 429
+	// response. Zero means no usable ingress hint. The client never retries
+	// an error automatically. Keep the original request identity and payload.
+	RetryAfter time.Duration `json:"-"`
 }
 
 func (e *APIError) Error() string {
@@ -276,6 +281,14 @@ func (c *Client) post(ctx context.Context, method string, body, out any) error {
 		var apiErr APIError
 		_ = json.Unmarshal(data, &apiErr)
 		apiErr.StatusCode = resp.StatusCode
+		// djob sends delay-seconds for temporary ingress refusals. Durable
+		// quota refusals also use 429, without this header.
+		if hints := resp.Header.Values("Retry-After"); resp.StatusCode == http.StatusTooManyRequests && len(hints) == 1 {
+			seconds, err := strconv.ParseUint(hints[0], 10, 64)
+			if err == nil && seconds <= uint64((1<<63-1)/time.Second) {
+				apiErr.RetryAfter = time.Duration(seconds) * time.Second
+			}
+		}
 		return &apiErr
 	}
 	return json.Unmarshal(data, out)

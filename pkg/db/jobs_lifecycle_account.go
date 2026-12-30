@@ -72,7 +72,24 @@ func lifecycleProgress(j *JobCommand, old, run *JobRun) bool {
 	return false
 }
 
-func updateDeadlines(l *djob.JobLifecycle, run *JobRun, now time.Time) {
+// This is the same full run envelope used by lifecycleCharge on claim.
+func claimCharge(run *JobRun) uint64 {
+	return 8192 + jobReceiptPayloadBytes(&JobResult{Run: run})
+}
+
+// At exact capacity the claim would immediately lose execution permission.
+// Tenant-wide pressure is reversible and must never shorten a pinned grant.
+func claimFits(run *JobRun, used, limit uint64) bool {
+	return used < limit && claimCharge(run) < limit-used
+}
+
+func exhaustedReadyRun(run *JobRun) bool {
+	l := run.Lifecycle
+	return l != nil && run.Status == JobReady && run.OwnerID == "" &&
+		!l.Elapsed && !l.Stopped && !claimFits(run, l.HistoryBytes, l.Policy.MaxHistoryBytes)
+}
+
+func updateDeadlines(l *djob.JobLifecycle, run *JobRun, now time.Time, recovery bool) string {
 	if pausePending(run) || run.Status == JobPaused {
 		if l.PausedAt.IsZero() {
 			l.PausedAt = now
@@ -87,22 +104,19 @@ func updateDeadlines(l *djob.JobLifecycle, run *JobRun, now time.Time) {
 	} else {
 		l.HeldAt = time.Time{}
 	}
-	l.Deadline = l.ExpiresAt
-	consider := func(t time.Time) {
-		if t.Before(l.Deadline) {
-			l.Deadline = t
+	deadline, cause := lifecycleClock(l)
+	l.Deadline = deadline
+	if now.Before(deadline) {
+		switch {
+		case l.HistoryBytes >= l.Policy.MaxHistoryBytes:
+			l.Deadline, cause = now, "history"
+		case run.AttemptCount >= l.Policy.MaxAttempts && run.OwnerID == "":
+			l.Deadline, cause = now, "attempts"
+		case recovery && exhaustedReadyRun(run):
+			l.Deadline, cause = now, "claim_budget"
 		}
 	}
-	consider(l.LastProgress.Add(l.Policy.MaxIdleTime))
-	if !l.PausedAt.IsZero() {
-		consider(l.PausedAt.Add(l.Policy.MaxPauseTime))
-	}
-	if !l.HeldAt.IsZero() {
-		consider(l.HeldAt.Add(l.Policy.MaxResourceHoldTime))
-	}
-	if l.HistoryBytes >= l.Policy.MaxHistoryBytes || run.AttemptCount >= l.Policy.MaxAttempts && run.OwnerID == "" {
-		consider(now)
-	}
+	return cause
 }
 
 type lifecycleTree struct{ Count, Limit uint64 }
@@ -148,7 +162,7 @@ func chargeDescendant(tx *bbolt.Tx, s *jobChanges, run *JobRun) error {
 func lifecycleCharge(run *JobRun, r *JobResult, created bool) uint64 {
 	var n uint64
 	if created {
-		n += 8192 + jobReceiptPayloadBytes(&JobResult{Run: run})
+		n += claimCharge(run)
 	}
 	if r.Run == run || r.Activation != nil && r.Activation.RunID == run.ID {
 		n += 8192 + jobReceiptPayloadBytes(r)
@@ -227,9 +241,12 @@ func checkLifecycleUsage(p *djob.JobLifecyclePolicy, old, next djob.JobLifecycle
 // scheduled batches, both sides of a dependency and the whole notification
 // fanout. Apply net changes once, before writing any primary or index record.
 func accountLifecycles(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, r *JobResult) error {
-	if tx.Bucket(metadataBucket).Get(formatKey)[0] < 21 {
+	format := tx.Bucket(metadataBucket).Get(formatKey)[0]
+	if format < 21 {
 		return nil
 	}
+	recovery := format >= 22
+	var expiries expiryCounts
 	if cmd.Job.ResolveResource != nil {
 		return settleBlockedLifecycle(tx, s, cmd.Job.ResolveResource.ResourceID)
 	}
@@ -357,8 +374,33 @@ func accountLifecycles(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, r *JobResu
 			if !draining && l.HistoryBytes > l.Policy.MaxHistoryBytes {
 				return reject("lifecycle_limit", "job history limit reached")
 			}
+			if recovery {
+				if old == nil || old.Lifecycle == nil && run.OwnerID == "" {
+					remaining := l.Policy.MaxHistoryBytes
+					if run.Status == JobPaused {
+						// A paused launch also has to record a resume before claim.
+						remaining -= min(remaining, claimCharge(run))
+					}
+					if !claimFits(run, l.HistoryBytes, remaining) {
+						return reject("lifecycle_limit", "pinned history cannot fund a live claim")
+					}
+				}
+				if j.Claim != nil && l.HistoryBytes >= l.Policy.MaxHistoryBytes {
+					return reject("lifecycle_limit", "claim would exhaust pinned history")
+				}
+			}
+			var cause string
+			if recovery && l.Elapsed && old != nil && old.Lifecycle != nil {
+				cause = priorExpiryCause(old)
+				if j.ExpireLifecycle != nil && j.ExpireLifecycle.CheckClaimBudget && now.Before(old.Lifecycle.Deadline) {
+					cause = "claim_budget"
+				}
+			}
 			if !l.Stopped && !run.Status.Terminal() {
-				updateDeadlines(l, run, now)
+				nextCause := updateDeadlines(l, run, now, recovery)
+				if cause == "" {
+					cause = nextCause
+				}
 				// A late owner result may be recorded. It cannot reset a timer
 				// that had already elapsed before settlement.
 				if l.Elapsed && old != nil && old.Lifecycle != nil && old.Lifecycle.Deadline.Before(l.Deadline) {
@@ -368,11 +410,19 @@ func accountLifecycles(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, r *JobResu
 				// else's dependency must not revoke this job's independent grant.
 				if draining && run == r.Run && run.OwnerID != "" && (original.HistoryBytes >= policy.MaxTenantHistoryBytes || policy.MaxTenantHistoryBytes-original.HistoryBytes <= n) && now.Before(l.Deadline) {
 					l.Deadline = now
+					if !l.Elapsed {
+						cause = "tenant_history"
+					}
 				}
 				if !now.Before(l.Deadline) {
 					l.Elapsed = true
 				}
 				s.index(jobLifecycleDueBucket, string(timedKey(l.Deadline, w.key)), []byte(w.key))
+			}
+			if recovery && l.ExpiryCause == "" && l.Elapsed && cause != "" &&
+				(old == nil || old.Lifecycle == nil || !old.Lifecycle.Stopped) {
+				l.ExpiryCause = cause
+				expiries.add(cause)
 			}
 			after = lifecycleCounts(run)
 		}
@@ -400,7 +450,7 @@ func accountLifecycles(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, r *JobResu
 		return err
 	}
 	s.put(jobLifecycleUsageBucket, usage.TenantID, usage)
-	return nil
+	return expiries.stage(tx, s)
 }
 
 func jobTenant(old, run *JobRun) string {

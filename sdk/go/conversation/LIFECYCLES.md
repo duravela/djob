@@ -37,7 +37,7 @@ roles and audit lookup. A job writer cannot change its own limits.
 
 ## Default budgets
 
-These are the v28 [defaults](../lifecycle.go). A platform operator can
+These are the v28 and v29 [defaults](../lifecycle.go). A platform operator can
 replace the complete policy. Individual limits are pinned at launch.
 Tenant ceilings apply to subsequent growth immediately. A lower ceiling
 does not evict an owner or erase a receipt.
@@ -56,6 +56,38 @@ spawning. All other lifecycle counts and byte ceilings must be positive.
 Existing tenant, group, trigger, worker, grant, inbox, activation and
 configuration checks also apply. Configure [retention and record limits](../../../pkg/db/jobs_limits.go)
 for stored runs, inbox and activation traffic, especially for legacy work.
+
+## Admission and contention
+
+A new grant must fund the launch and a first claim with some history left
+over. At the exact limit the owner would already have lost execution
+permission. A normal empty launch costs 16 KiB and its first claim 8 KiB.
+A 24 KiB grant is rejected. One additional byte permits the claim but does
+not reserve any subsequent decision. Size budgets for actual payloads,
+renewals and the intended number of transitions. An initially paused job
+also needs the resume receipt. Calendar occurrences use their own actual
+charges. An impossible batch or spawn fails atomically with
+`lifecycle_limit` and creates no new pending job.
+
+If an existing unowned job becomes ready with too little pinned history
+for another claim, its expiry becomes due immediately. This includes a
+handover whose context increases the cost of the next receipt. A smaller
+handover later cannot reopen an elapsed grant. Temporary tenant
+pressure instead defers discovery. Increasing available tenant capacity
+can make that same run eligible again. A rejection receipt keeps its
+original meaning even after a policy change.
+
+Discovery checks all required devices and any associated gateway in one
+read transaction. A resource observed as occupied or blocked is skipped
+without proposing a claim or storing a rejection receipt. A release wakes local and remote dispatch loops through
+a shared notification. Polling still works after a missed wake or restart.
+A competing claim can win between discovery and commit. The losing
+dispatcher backs off exponentially, capped at five seconds per hint,
+with at most `ScanLimit + MaxConcurrent` remembered identities. A single
+timer wakes the dispatcher after backoff even if a release arrived during
+that delay and the regular polling interval is longer. These are
+local scheduling hints. Every attempt still needs a fresh replicated claim
+and all existing owner, epoch, channel, routing, quota and grant checks.
 
 ## Deadlines and progress
 
@@ -91,6 +123,32 @@ remote execution authority at the grant it received for the action.
 Clock discipline, quorum and a running maintenance service remain
 necessary. During an outage, durable cleanup can occur later than the
 deadline. The deadline cannot physically interrupt an uncooperative driver.
+
+## Expiry diagnostics
+
+Read `Lifecycle.ExpiryCause` through `Handle.Lifecycle` or the
+`expiry_cause` field of the lifecycle HTTP response. The first observed
+cause is stable across late settlements, retries and snapshot restore.
+The operator reason remains separate. An active grant, a manual revocation
+before expiry or a historical record without a recorded cause can have
+an empty field.
+
+| Cause | Meaning |
+| --- | --- |
+| `lifetime`, `idle`, `pause`, `resource_hold` | Earliest applicable clock, in this tie order |
+| `history`, `attempts`, `claim_budget` | History exhausted, no further attempts, or insufficient remaining history for a live claim |
+| `tenant_history` | Owner settlement or renewal exhausted tenant history |
+| `legacy` | Historical immediate deadline without enough evidence to identify the original limit |
+
+At equal times a clock takes precedence over a newly exhausted counter.
+For simultaneous counter limits the order is history, attempts, claim
+budget, then tenant history. A rejected operation is not an expiry.
+The background inventory sampler reads replicated totals under
+`djob_job_lifecycle_expired_total{cause="pause"}` and the other fixed
+causes. Select one current replica and check sample age and applied index.
+Summing members would count the same expiries repeatedly. Scrapes read
+only the cached sample. Counts start with format 22, survive primary
+purge and can roll back with an older restored snapshot.
 
 ## When execution stops
 
@@ -153,6 +211,14 @@ update adds 1 KiB plus any deposited result or error. See the
 | `revision_conflict` | Re-read the grant or policy and reassess the change. |
 | Full retained history | Finish primary purge and then receipt compaction. Partial cleanup preserves the charge. |
 
+Full receipts survive primary purge by default. Operators can enable
+[automatic receipt retention](../../../pkg/scheduler/RECEIPT_RETENTION.md)
+with a separate horizon for governed runs. Only completed receipt
+compaction frees their retained charges. The SDK exposes temporary
+[HTTP retry hints](README.md#handling-http-429) and supports a
+[result-only read](README.md#large-terminal-results) when a full record
+would exceed the response budget.
+
 Full duplicate envelopes and lease renewals normally incur history
 charges. An exact retry returns the prior receipt without another charge.
 A matching delivery under a new request ID can still be acknowledged
@@ -184,9 +250,9 @@ their own admission middleware.
    reconcile live physical sessions before stopping their controllers.
 2. Upgrade every controller and recovery tool before allowing any new
    run transitions. If background services cannot be isolated, perform
-   a coordinated stop and upgrade. The first replicated v28 command
-   activates database format 21 even on rejection. Ordinary launches,
-   renewals and scheduled work can activate it. Older binaries must
+   a coordinated stop and upgrade. The first replicated v29 job command
+   activates database format 22 even on rejection. Ordinary launches,
+   renewals, purges and scheduled work can activate it. Older binaries must
    stay off activated data. Worker v1/v2 message schemas are unchanged.
 3. Review policies, monitoring and retention before reopening traffic.
    Inspect existing runs for `Legacy`. Old logs replay with their original
@@ -200,9 +266,20 @@ their own admission middleware.
    resuming execution. Inspect deadlines, grant revisions and charges
    after recovery. Restore refuses a missing activated lifecycle bucket.
 
-Direct state-machine embeddings must supply a trusted observation time
-for v28 run transitions and expose the lifecycle due index to maintenance.
-The standard Store and controller do both.
+Existing v28 log entries replay under their original rules. A v29 retry
+of the same request retains its receipt. A leader checks a bounded page
+of the ready index per maintenance tick during its initial pass. For a
+stranded v28 run the state machine rechecks the revision, deadline,
+unowned ready state and insufficient pinned budget before stopping it.
+No ordinary expiry sweep may move a healthy deadline forward. A change
+of leadership restarts discovery. An action committed before v29 did
+not record driver session loss. Reconcile any such uncertain session
+before restarting work. See the [driver contract](../handlers/OPERATIONS.md).
+
+Direct state-machine embeddings must stamp run transitions and final purge
+commands with trusted `JobObservedAt`, encode the version returned by
+`CommandVersion()` and expose both lifecycle deadline and unfunded-claim
+queries to maintenance. The standard Store and controller do this.
 
 ## Verification
 
@@ -211,7 +288,7 @@ Run the focused checks from the repository root, followed by the full suite.
 ```sh
 go test -race -count=2 ./pkg/db ./pkg/jobs ./pkg/scheduler ./pkg/store \
   ./pkg/server ./pkg/node ./sdk/go/... -run \
-  'Test(Lifecycle|JobLifecycle|TriggerLifecycle|JobIngress|ProposalReserve|RaftGenericConversation)'
+  'Test(Lifecycle|Recovery|SessionLoss|OperationSessionLoss|Dispatch|JobMaintenance|JobLifecycle|TriggerLifecycle|JobIngress|JobHandle|Handle|Await|AutomaticReceiptRetention|ReceiptRetention|ProposalReserve|RaftGenericConversation)'
 ./scripts/test-workspace.sh
 ```
 

@@ -294,9 +294,9 @@ share the Jobs receipt namespace. Reuse a request ID exclusively for
 one immutable mutation.
 
 Follow the [upgrade and recovery procedure](LIFECYCLES.md#upgrade-and-recovery)
-before resuming traffic. The first v28 run command activates format 21,
+before resuming traffic. The first v29 run command activates format 22,
 including ordinary launches and rejected commands that reach the state
-machine. The v27 control and release-wait records remain readable. Worker
+machine. The v27 control and v28 lifecycle records remain readable. Worker
 protocol versions and the public Jobs protobuf schema are unchanged.
 
 ## Executable checks

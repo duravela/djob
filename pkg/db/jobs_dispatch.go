@@ -73,6 +73,12 @@ func (q *DB) ListDispatchJobs(after []byte, limit int, skipTenants []string) (Jo
 				return err
 			}
 			if eligible {
+				eligible, err = dispatchResourcesAvailable(tx, run)
+				if err != nil {
+					return err
+				}
+			}
+			if eligible {
 				page.Entries = append(page.Entries, JobRecordEntry{Record: JobRecord{Run: run}, Cursor: bytes.Clone(key)})
 			}
 			page.NextCursor = bytes.Clone(key)
@@ -101,9 +107,64 @@ func lifecycleDispatchCapacity(tx *bbolt.Tx, run *JobRun) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	charge := 8192 + jobReceiptPayloadBytes(&JobResult{Run: run})
+	charge := claimCharge(run)
 	return !l.Stopped && !l.Elapsed && run.AttemptCount < l.Policy.MaxAttempts &&
-		l.HistoryBytes <= l.Policy.MaxHistoryBytes && charge <= l.Policy.MaxHistoryBytes-l.HistoryBytes &&
+		claimFits(run, l.HistoryBytes, l.Policy.MaxHistoryBytes) &&
 		u.HistoryBytes <= p.MaxTenantHistoryBytes && charge <= p.MaxTenantHistoryBytes-u.HistoryBytes &&
 		u.Running < p.MaxRunning && (len(run.Resources) == 0 || u.HeldResources < p.MaxHeldResources && uint64(len(run.Resources)) <= p.MaxHeldResources-u.HeldResources), nil
+}
+
+// The ready index includes jobs waiting for a shared device. Skip occupied
+// resources and their underlying gateway in this same read transaction.
+// Nothing is reserved here. claimJob repeats every authoritative check.
+func dispatchResourcesAvailable(tx *bbolt.Tx, run *JobRun) (bool, error) {
+	for _, id := range run.Resources {
+		resource, err := readRecord[JobResource](tx, jobResourcesBucket, id)
+		if err != nil {
+			return false, err
+		}
+		if resource.State != ResourceAvailable {
+			return false, nil
+		}
+		if id := resource.Spec.ChannelID; id != "" {
+			channel, err := readRecord[CommunicationChannel](tx, channelsBucket, id)
+			if err != nil {
+				return false, err
+			}
+			if channel.State != ChannelAvailable || channel.ActiveAttemptID != "" {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
+// ListUnfundedJobClaims is a bounded upgrade pass over the ready index.
+// v28 could admit impossible grants. v29 rejects them at admission and
+// schedules any subsequently exhausted grants on the regular due index.
+func (q *DB) ListUnfundedJobClaims(after []byte, limit int) (JobRunPage, error) {
+	if err := queryLimit(limit); err != nil {
+		return JobRunPage{}, err
+	}
+	var page JobRunPage
+	err := q.db.View(func(tx *bbolt.Tx) error {
+		cursor := tx.Bucket(jobReadyBucket).Cursor()
+		k, v := pageStart(cursor, after)
+		for n := 0; k != nil && n < limit; n++ {
+			run, err := readRecord[JobRun](tx, jobRunsBucket, string(v))
+			if err != nil {
+				return err
+			}
+			if exhaustedReadyRun(run) {
+				page.Runs = append(page.Runs, *run)
+			}
+			page.NextCursor = bytes.Clone(k)
+			k, v = cursor.Next()
+		}
+		if k == nil {
+			page.NextCursor = nil
+		}
+		return nil
+	})
+	return page, err
 }

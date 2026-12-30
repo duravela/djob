@@ -4,6 +4,7 @@
 package workerpb_test
 
 import (
+	"encoding/json"
 	"math"
 	"reflect"
 	"testing"
@@ -55,5 +56,31 @@ func TestCommandRoundTripPreservesDurableIdentityAndNanoseconds(t *testing.T) {
 	message.View = &pb.View{}
 	if _, err := pb.DecodeCommand(&message); err == nil {
 		t.Fatal("view without a run accepted")
+	}
+}
+
+func TestSessionLossSurvivesWorkerResultTransport(t *testing.T) {
+	want := wire.Result{ID: "submit", Effect: &djob.Effect{
+		Status: djob.EffectSucceeded, Data: []byte("accepted"), SessionLost: true,
+	}}
+	legacy, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v1 wire.Result
+	if err := json.Unmarshal(legacy, &v1); err != nil || !reflect.DeepEqual(want, v1) {
+		t.Fatalf("v1 result changed: %+v, %v", v1, err)
+	}
+	data, err := proto.Marshal(pb.EncodeResult(&want))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var message pb.Result
+	if err := proto.Unmarshal(data, &message); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := pb.DecodeResult(&message)
+	if err != nil || !reflect.DeepEqual(&want, v2) {
+		t.Fatalf("v2 result changed: %+v, %v", v2, err)
 	}
 }

@@ -68,4 +68,12 @@ A controller can link a prerequisite before the first claim. The handler consume
 
 The submission action and its stable key are authorized before the driver runs. Its recorded response survives a restart even if the worker has yet to checkpoint the returned ID. A failed poll or failed cancellation triggers a reconciliation. An uncertain effect, mismatched report or missing acceptance identity stops automatic progress. Inspect action history and reconcile through the existing operator resolution path. The runtime never resubmits an uncertain operation.
 
+### Driver session loss
+
+A successful `submit` receipt establishes acceptance. A driver can also report `SessionLost: true` in the same effect when it cannot safely continue. Starting with command v29, the engine commits that stop with the action outcome. The action retains its reported status, result and error. The run ends as `unknown`, including when the worker fails between recording the result and completing the run. A callback, cancellation or pause cannot authorize another action. No automatic poll, reconciliation or resubmission follows. An embedded driver result over the 1 MiB action limit also forces this stop. The engine omits the oversized payload and records the error. A remote worker must respect its existing transport limit. If a valid result never arrives, the effect remains uncertain.
+
+Inspect the known action evidence and verify the external outcome before resolving the run. The owner can still quiesce and close its driver. Lease expiry without verified cleanup blocks held resources for separate operator recovery. A resource-free run with a known outcome and an intact session can still resume after worker loss. Existing v1 and v2 worker effect messages carry the flag. Earlier stored receipts lack the stop bit, so the upgrade cannot reconstruct past session loss.
+
+### Resource ownership
+
 A resource-free wait returns the worker and ends the attempt. A resource-backed run retains exclusion, its driver session and a renewing worker by default. Enable `release_on_wait` only when the held resource protects the short exchanges and the backend can continue safely without exclusivity. The worker must quiesce and close its driver before releasing the full claim. The next observation requires a new claim and a fresh driver. A cleanup failure preserves uncertainty and blocks unsafe reuse. Drivers responsible for long-lived physical operations must verify quiescence even when a run ends through cancellation or a failure.

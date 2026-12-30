@@ -131,6 +131,12 @@ func TestMetricsAreMemberLocalReadOnlyAndResetOnRestart(t *testing.T) {
 		for name, family := range families {
 			for _, metric := range family.Metric {
 				for _, label := range metric.Label {
+					if name == "djob_job_lifecycle_expired_total" {
+						require.Len(t, metric.Label, 1)
+						require.Equal(t, "cause", label.GetName())
+						require.Contains(t, db.JobExpiryCauses(), label.GetValue())
+						continue
+					}
 					require.Contains(t, []string{"result", "worker", "profile", "direction", "component", "kind", "state", "code"}, label.GetName(), name)
 				}
 			}

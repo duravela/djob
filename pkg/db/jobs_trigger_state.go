@@ -290,7 +290,7 @@ func (q *DB) JobTriggerCapacity(tenant, id string) (capacity int, err error) {
 		runID := JobOccurrenceRunID(tenant, id, trigger.Revision, trigger.NextAt)
 		run := trigger.Template.newRun(tenant, runID, trigger.NextAt)
 		charge := lifecycleCharge(run, &JobResult{Trigger: trigger}, true)
-		if charge > p.MaxHistoryBytes || u.HistoryBytes >= p.MaxTenantHistoryBytes {
+		if !claimFits(run, charge, p.MaxHistoryBytes) || u.HistoryBytes >= p.MaxTenantHistoryBytes {
 			capacity = 0
 		} else {
 			capacity = int(min(uint64(capacity), (p.MaxTenantHistoryBytes-u.HistoryBytes)/charge))

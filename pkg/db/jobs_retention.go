@@ -48,6 +48,9 @@ type JobDeletion struct {
 	PolicyRevision                                  uint64
 	RecordsDeleted                                  uint64
 	CleanupComplete                                 bool
+	// Only a stamped final purge authorizes aging full receipts. The public
+	// command timestamp may have been supplied long before it was committed.
+	ReceiptRetentionFrom time.Time
 }
 
 type JobPurgeCandidate struct {
@@ -201,7 +204,7 @@ func sameActivationData(v *JobActivation, data []byte) bool {
 	return bytes.Equal(v.DataSHA256, digest[:])
 }
 
-func purgeJob(tx *bbolt.Tx, s *jobChanges, command StateCommand, c PurgeJob, r *JobResult) error {
+func purgeJob(tx *bbolt.Tx, s *jobChanges, command StateCommand, c PurgeJob, r *JobResult, version uint32) error {
 	if !validIdentity(c.TenantID) || !validIdentity(c.RunID) || !validDeadline(c.FinishedBefore) {
 		return reject("invalid", "purge requires tenant, run and a supported finished cutoff")
 	}
@@ -304,6 +307,9 @@ func purgeJob(tx *bbolt.Tx, s *jobChanges, command StateCommand, c PurgeJob, r *
 	deletion.RecordsDeleted += uint64(removed)
 	deletion.LastCleanupAt = command.At
 	deletion.CleanupComplete = !remaining
+	if !remaining && !command.JobObservedAt.IsZero() && version >= JobRecoveryCommandVersion {
+		deletion.ReceiptRetentionFrom = later(command.At, command.JobObservedAt.UTC())
+	}
 	s.put(jobDeletionBucket, key, deletion)
 	if remaining {
 		s.index(jobPurgePendingBucket, key, []byte(key))

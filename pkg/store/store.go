@@ -114,6 +114,7 @@ type Store struct {
 	pendingProposalBytes int
 	pendingReqs          map[string]*pendingRequest
 	pendingState         map[stateRequestKey]map[chan db.StateResult]struct{}
+	jobResourceChanges   chan struct{}
 	pendingSessions      map[[32]byte]map[chan db.ConsoleSessionResult]struct{}
 
 	// jobSubmitter abstracts the logic for submitting jobs to the Store,
@@ -377,6 +378,10 @@ func (jq *Store) applyCommand(c *commit.Commit) *db.ApplyCommandResult {
 
 	if jobResults.Error == nil {
 		jq.metrics.Commits.Inc()
+		if jq.jobResourceChanges != nil && releasedJobResource(jobResults.StateResults) {
+			close(jq.jobResourceChanges)
+			jq.jobResourceChanges = nil
+		}
 	}
 	return jobResults
 }

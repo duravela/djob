@@ -63,3 +63,39 @@ func TestClientBoundsRequestsAndDoesNotRedirectMutations(t *testing.T) {
 		t.Fatalf("unexpected redirect handling: calls=%d, err=%v", calls.Load(), err)
 	}
 }
+
+func TestClientExposesRetryHintWithoutRetrying(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		headers []string
+		want    time.Duration
+	}{
+		{"ingress", 429, []string{"1"}, time.Second},
+		{"delay", 429, []string{"30"}, 30 * time.Second},
+		{"durable rejection", 429, nil, 0},
+		{"conflict", 409, []string{"1"}, 0},
+		{"ambiguous", 429, []string{"1", "2"}, 0},
+		{"negative", 429, []string{"-1"}, 0},
+		{"invalid", 429, []string{"3s"}, 0},
+		{"overflow", 429, []string{"9223372037"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			h := handleFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				for _, hint := range tc.headers {
+					w.Header().Add("Retry-After", hint)
+				}
+				w.WriteHeader(tc.status)
+				// Only the transport may supply retry metadata.
+				io.WriteString(w, `{"message":"refused","RetryAfter":5000000000,"retry_after":6000000000}`)
+			})
+			err := h.Signal(t.Context(), Request{ID: "send", At: time.Now()}, "event", "turn", []byte("read"))
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.StatusCode != tc.status || apiErr.Message != "refused" || apiErr.RetryAfter != tc.want || calls.Load() != 1 {
+				t.Fatalf("unexpected API error %#v, calls %d", err, calls.Load())
+			}
+		})
+	}
+}

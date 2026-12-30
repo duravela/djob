@@ -60,7 +60,15 @@ func TestTriggerLifecycleHistoryDefersWholeBatchBeforeProposal(t *testing.T) {
 		require.Len(t, b.commands, before)
 	}
 	checkDeferred(0)
+	// A calendar launch costs one run. Its claim costs another full
+	// run envelope, and exact capacity would expire that claim immediately.
 	p.MaxHistoryBytes = charge
+	setPolicy(p)
+	checkDeferred(0)
+	p.MaxHistoryBytes = 2 * charge
+	setPolicy(p)
+	checkDeferred(0)
+	p.MaxHistoryBytes++
 	p.MaxTenantHistoryBytes = charge + 1
 	setPolicy(p)
 	checkDeferred(0)

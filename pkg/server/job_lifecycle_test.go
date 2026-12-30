@@ -228,6 +228,7 @@ func TestJobLifecycleControllerExpiresUnownedPause(t *testing.T) {
 	cfg := apiTestConfig(t.TempDir())
 	cfg.APIAuth = genericCredentials()
 	cfg.JobMaintenance.PollInterval = 10 * time.Millisecond
+	cfg.StateMonitor.SampleInterval = MinStateSampleInterval
 	s := startAPI(t, cfg)
 	c := genericClient(t, s)
 	tenantAPI(t, c, "alpha")
@@ -263,6 +264,12 @@ func TestJobLifecycleControllerExpiresUnownedPause(t *testing.T) {
 	require.Equal(t, djob.JobCancelled, view.Status)
 	require.True(t, view.Lifecycle.Stopped)
 	require.EqualValues(t, 1, view.Lifecycle.Policy.Revision)
+	require.Equal(t, "pause", view.Lifecycle.ExpiryCause)
+	require.Eventually(t, func() bool {
+		families := scrapeMetrics(t, s)
+		const metric = "djob_job_lifecycle_expired_total"
+		return families[metric] != nil && metricValue(t, families, metric, "cause", "pause") == 1
+	}, 5*time.Second, 50*time.Millisecond)
 	require.Equal(t, policy.MaxPauseTime, view.Lifecycle.Deadline.Sub(view.Lifecycle.PausedAt))
 	require.False(t, time.Now().Before(view.Lifecycle.Deadline))
 	settings, err := writer.LifecycleSettings(ctx)

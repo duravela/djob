@@ -70,7 +70,7 @@ func writeRecord(tx *bbolt.Tx, bucket []byte, id string, record any) error {
 	return tx.Bucket(bucket).Put([]byte(id), data.Bytes())
 }
 
-func applyStateCommand(tx *bbolt.Tx, command StateCommand) (StateResult, error) {
+func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32) (StateResult, error) {
 	if err := command.Validate(); err != nil {
 		return StateResult{}, fmt.Errorf("invalid state envelope: %w", err)
 	}
@@ -81,11 +81,11 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand) (StateResult, error) 
 	// Raise the marker monotonically. Older binaries must reject new fields and
 	// states rather than silently dropping them while rewriting records.
 	marker := byte(1)
-	if command.CommandVersion() >= RetryCommandVersion {
+	if version >= RetryCommandVersion {
 		marker = 4
-	} else if command.CommandVersion() >= DeadlineCommandVersion {
+	} else if version >= DeadlineCommandVersion {
 		marker = 3
-	} else if command.CommandVersion() >= CancellationCommandVersion {
+	} else if version >= CancellationCommandVersion {
 		marker = 2
 	}
 	if tx.Bucket(metadataBucket).Get(channelStateVersionKey)[0] < marker {
@@ -94,12 +94,12 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand) (StateResult, error) 
 		}
 	}
 	result := StateResult{RequestID: command.RequestID, Fingerprint: fingerprint}
-	if command.CommandVersion() >= WorkerLifecycleCommandVersion && tx.Bucket(metadataBucket).Get(formatKey)[0] < 18 {
+	if version >= WorkerLifecycleCommandVersion && tx.Bucket(metadataBucket).Get(formatKey)[0] < 18 {
 		if err := tx.Bucket(metadataBucket).Put(formatKey, []byte{18}); err != nil {
 			return StateResult{}, err
 		}
 	}
-	if command.CommandVersion() >= WorkerReleaseCommandVersion && tx.Bucket(metadataBucket).Get(formatKey)[0] < 17 {
+	if version >= WorkerReleaseCommandVersion && tx.Bucket(metadataBucket).Get(formatKey)[0] < 17 {
 		if err := tx.Bucket(metadataBucket).Put(formatKey, []byte{17}); err != nil {
 			return StateResult{}, err
 		}
@@ -117,37 +117,40 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand) (StateResult, error) 
 	if command.Job != nil {
 		// Feature activation is monotonic, including durable rejected requests.
 		required := byte(2)
-		if command.CommandVersion() >= JobTriggerCommandVersion {
+		if version >= JobTriggerCommandVersion {
 			required = 3
 		}
-		if command.CommandVersion() >= JobActivationCommandVersion {
+		if version >= JobActivationCommandVersion {
 			required = 4
 		}
-		if command.CommandVersion() >= JobQuotaCommandVersion {
+		if version >= JobQuotaCommandVersion {
 			required = 5
 		}
-		if command.CommandVersion() >= JobRetentionCommandVersion {
+		if version >= JobRetentionCommandVersion {
 			required = 6
 		}
-		if command.CommandVersion() >= JobReceiptCommandVersion {
+		if version >= JobReceiptCommandVersion {
 			required = 7
 		}
-		if command.CommandVersion() >= JobConfigurationCommandVersion {
+		if version >= JobConfigurationCommandVersion {
 			required = 8
 		}
-		if command.CommandVersion() >= JobConfigurationReceiptCommandVersion {
+		if version >= JobConfigurationReceiptCommandVersion {
 			required = 9
 		}
-		if command.CommandVersion() >= JobTriggerRetirementCommandVersion {
+		if version >= JobTriggerRetirementCommandVersion {
 			required = 10
 		}
-		if command.CommandVersion() >= JobConfigurationRetirementCommandVersion {
+		if version >= JobConfigurationRetirementCommandVersion {
 			required = 11
 		}
-		if command.CommandVersion() >= InteractiveJobCommandVersion {
+		if version >= InteractiveJobCommandVersion {
 			required = 20
-			if command.CommandVersion() >= JobLifecycleCommandVersion {
+			if version >= JobLifecycleCommandVersion {
 				required = 21
+			}
+			if version >= JobRecoveryCommandVersion {
+				required = 22
 			}
 			// Format 19 requires this bucket even for installations with no sessions.
 			if tx.Bucket(metadataBucket).Get(formatKey)[0] < 19 {
@@ -199,7 +202,7 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand) (StateResult, error) 
 			transitionErr = checkWorkerClaim(tx, command)
 		}
 		if transitionErr == nil {
-			transitionErr = transitionJob(tx, command, &result)
+			transitionErr = transitionJob(tx, command, &result, version)
 		}
 	} else if command.PutSchedule != nil || command.PauseSchedule != nil || command.Materialize != nil {
 		transitionErr = transitionSchedule(tx, command, &result)
