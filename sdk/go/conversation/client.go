@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Sebastian Kaiser
 // SPDX-License-Identifier: Apache-2.0
 
-// Package conversation drives the conversation/1 handler through the Jobs v1
-// JSON API. Clients hold no execution state and can reconnect by tenant and run.
+// Package conversation provides handles to durable jobs and typed commands for
+// conversation/1 through the Jobs v1 JSON API. Reconnect by tenant and run ID.
 package conversation
 
 import (
@@ -14,7 +14,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -147,9 +146,8 @@ func (c *Client) Start(ctx context.Context, req Request, runID, definitionID str
 	if !out.Definition.isConversation() || out.Definition.Revision != revision || out.Definition.ID != definitionID {
 		return fmt.Errorf("expected a conversation/1 definition at the requested revision")
 	}
-	return c.mutate(ctx, req, reference{Kind: "RUN", Tenant: c.tenant, ID: runID}, "launch", map[string]any{
-		"run_id": runID, "definition_id": definitionID, "definition_revision": strconv.FormatUint(revision, 10),
-	})
+	_, err = c.Launch(ctx, req, runID, definitionID, revision)
+	return err
 }
 
 // Send acknowledges inbox acceptance only. A matching turn may already be
@@ -166,9 +164,9 @@ func (c *Client) Send(ctx context.Context, req Request, runID string, turn uint6
 		return err
 	}
 	key := handlers.ConversationKey(turn)
-	return c.mutate(ctx, req, reference{Kind: "EVENT", Tenant: c.tenant, RunID: runID, ID: key}, "signal", map[string]any{
-		"run_id": runID, "event_id": key, "key": key, "data": data,
-	})
+	// Callback credentials can signal without reader access for Attach.
+	h := &Handle{client: c, runID: runID}
+	return h.Signal(ctx, req, key, key, data)
 }
 
 // Cancel records cancellation intent. Check Status and any outstanding Reply
