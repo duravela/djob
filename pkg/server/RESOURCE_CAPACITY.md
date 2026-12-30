@@ -98,6 +98,12 @@ the hold and verify every allocation has drained before taking the backend
 offline. For a linked gateway also verify the channel and legacy owner.
 An empty allocation table alone cannot establish physical quiescence.
 
+The legacy dispatcher skips held gateways before opening or reusing an
+owner. Queued runs keep their place while other gateways can progress.
+A hold racing discovery still fences the acquisition or claim at commit.
+Existing attempts can drain and expired owners still require recovery.
+Reopening makes queued work eligible on a later scan.
+
 The hold and resource configuration share a revision. Claims, renewals and
 recovery use allocation identity and do not increment that revision.
 A resize requires zero live and zero blocked allocations. Use `put_resource`
