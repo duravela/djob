@@ -56,6 +56,7 @@ func Builtins() djob.Registry {
 		},
 		{Name: "request-reply", Version: "1"}: requestReply,
 		{Name: "conversation", Version: "1"}:  conversation,
+		{Name: "operation", Version: "1"}:     operation,
 	}, Drivers: make(map[djob.Version]djob.DriverFactory)}
 }
 

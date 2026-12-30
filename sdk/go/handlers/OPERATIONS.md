@@ -1,0 +1,65 @@
+# Durable external operations
+
+Use the `operation/1` handler from `handlers.Builtins()` for a single asynchronous operation, such as a report export. Each driver call occupies a worker only until its reply is recorded. The export can continue for hours between calls. A successful submission records acceptance. The run reaches `succeeded` only after a separate observation confirms the outcome.
+
+## Definition and binding
+
+Pin handler `operation`, version `1`, and a driver binding. Encode `handlers.OperationInput` in the definition input. The following JSON uses nanoseconds and a base64-encoded payload.
+
+```json
+{
+  "payload": "cnVuIHJlcG9ydA==",
+  "timeout_ns": 3600000000000,
+  "poll_interval_ns": 30000000000,
+  "allow_cancel_signal": false,
+  "cancel_on_timeout": false,
+  "release_on_wait": false
+}
+```
+
+This example requests a report with a one-hour deadline and a poll every 30 seconds. Zero or omitted poll interval disables periodic polling. The handler still accepts callback hints and performs a final reconciliation. The worker's individual driver call timeout applies to every action separately.
+
+Map the following semantic actions to fixed, authorized targets in the binding. The handler supplies no URL or credentials. Drivers must restrict lookups and cancellation to operations belonging to the configured principal and run.
+
+| Action | Input | Driver response on a successful exchange |
+| --- | --- | --- |
+| `submit` | Decoded payload bytes | `{"id":"export-17","status":"pending"}` |
+| `poll` | `{"id":"export-17"}` | Current report |
+| `reconcile` | Same operation reference | Authoritative report, including after a callback, cancellation or deadline |
+| `cancel` | Same operation reference | `{"id":"export-17","status":"pending"}` |
+
+Configure `poll` only for periodic polling and `cancel` only if a cancellation policy is enabled. Both observation actions must be read-only. A pending report carries no result or error. Terminal reports use `succeeded`, `failed` or `cancelled` and may include `result` (base64 bytes) and `error` (text). A successful example is `{"id":"export-17","status":"succeeded","result":"cmVwb3J0"}`. IDs are nonblank UTF-8 strings of at most 256 bytes without NUL, CR, LF or replacement characters.
+
+The supplied resource-free HTTP driver works with endpoints that implement this JSON contract directly. For example, map `submit` to a POST that returns HTTP 202 and the pending receipt, then map `reconcile` to a POST returning the authoritative JSON report. Provide a custom driver if status codes, headers or different payloads need translation or if the provider can accept an operation while returning an HTTP error. Only report `EffectFailed` on submission for a known failure. Report ambiguous delivery as `EffectUnknown`. An unsupported or empty acceptance response cannot safely identify the operation.
+
+## Callbacks and cancellation
+
+Read `Handle.Inspect(ctx)` and decode its `State` into `handlers.OperationState` after the run reaches its wait. The checkpoint contains the provider ID, phase, deadline and whether a remote cancellation has been requested. A provider adapter that already knows the ID can signal before that wait. For an ordinary run, send a hint with a distinct stable event ID for each provider notification.
+
+```go
+func notify(ctx context.Context, h *conversation.Handle, req conversation.Request, eventID, operationID string) error {
+    return h.Signal(ctx, req, eventID, handlers.OperationKey(operationID), nil)
+}
+```
+
+Reuse the full request and event identity when retrying a lost acknowledgement. The key correlates the hint with one operation in one tenant and run. The handler ignores callback data and queries the driver for the outcome. Authenticated callback ingress or the Jobs API can deliver the same event. A run with a designated controller accepts signals through the current controller and revision. Forward provider hints through that controller or rely on polling.
+
+Remote cancellation requires an explicit policy. With `allow_cancel_signal`, **every authorized signal sender for the run** can request a remote cancellation. Keep it disabled if those principals should only trigger reads. Send an empty event with the reserved cancellation ID and the ordinary operation key.
+
+```go
+func requestCancel(ctx context.Context, h *conversation.Handle, req conversation.Request, id string) error {
+    return h.Signal(ctx, req, handlers.OperationCancelID(id), handlers.OperationKey(id), nil)
+}
+```
+
+The acceptance of this signal records the request in the inbox. The handler authorizes at most one `cancel` action, records that intent in its checkpoint and checks the actual result. A racing completion can still succeed. Calling `Handle.Cancel` stops the local job under the normal cancellation rules and can leave remote work running. Cancelling the context passed to `Handle.Await` stops only the caller's wait.
+
+## Recovery, timers and exclusion
+
+The deadline is the run creation time plus the configured timeout. Queue time, pauses and restarts consume that budget. The due-time service and worker must run for the deadline to be observed. A decision before submission with an elapsed deadline fails without I/O. Once submitted, a worker observing the deadline uses the pinned `cancel_on_timeout` policy and reconciliation. Late signals cannot backdate a cancellation or extend the deadline. A confirmed terminal result still wins. A pending final observation or failed reconciliation leaves the run `unknown`.
+
+A controller can link a prerequisite before the first claim. The handler consumes a successful child completion together with submission authorization. A failed or cancelled prerequisite ends the operation before submission. The submission payload always comes from the pinned definition.
+
+The submission action and its stable key are authorized before the driver runs. Its recorded response survives a restart even if the worker has yet to checkpoint the returned ID. A failed poll or failed cancellation triggers a reconciliation. An uncertain effect, mismatched report or missing acceptance identity stops automatic progress. Inspect action history and reconcile through the existing operator resolution path. The runtime never resubmits an uncertain operation.
+
+A resource-free wait returns the worker and ends the attempt. A resource-backed run retains exclusion, its driver session and a renewing worker by default. Enable `release_on_wait` only when the held resource protects the short exchanges and the backend can continue safely without exclusivity. The worker must quiesce and close its driver before releasing the full claim. The next observation requires a new claim and a fresh driver. A cleanup failure preserves uncertainty and blocks unsafe reuse. Drivers responsible for long-lived physical operations must verify quiescence even when a run ends through cancellation or a failure.

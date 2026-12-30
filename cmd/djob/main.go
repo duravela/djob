@@ -81,7 +81,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	demo := flags.Bool("demo", false, "Execute only demo protocol / echo executor jobs without gateway I/O")
 	modbusTCP := flags.Bool("modbus-tcp", false, "Enable Modbus TCP gateway I/O (protocol modbus-tcp / executor modbus)")
 	modbusRTUTCP := flags.Bool("modbus-rtu-tcp", false, "Enable raw Modbus RTU frames through transparent TCP/serial gateways (protocol modbus-rtu-tcp / executor modbus)")
-	genericJobs := flags.Bool("jobs", false, "Execute registered jobs including sha256, invoke, request-reply, and conversation")
+	genericJobs := flags.Bool("jobs", false, "Execute registered jobs including sha256, invoke, request-reply, conversation, and operation")
 	consoleSessions := flags.Bool("console-sessions", false, "Enable shared console session APIs after upgrading all controllers")
 	remoteWorkers := flags.Bool("remote-workers", false, "Accept tenant-scoped external workers (requires API credentials and TLS)")
 	var workerKubernetes []string
