@@ -97,7 +97,7 @@ func TestWorkerAdjustsOnlyPreviouslyValidAbsoluteWaits(t *testing.T) {
 			t.Helper()
 			launch(t, b, "t", "timer", id)
 			w := worker(t, b, Config{}, Registry{Handlers: map[Version]Handler{
-				{"timer", "1"}: func(View) (Decision, error) {
+				{Name: "timer", Version: "1"}: func(View) (Decision, error) {
 					time.Sleep(time.Second)
 					return d, nil
 				},

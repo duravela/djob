@@ -48,8 +48,8 @@ func TestActionObservationSeparatesDriverAndRecordingAndWaitsForAcknowledgement(
 		return Effect{Status: db.EffectSucceeded, Data: []byte("private action result")}
 	}}
 	w := worker(t, fault, Config{OnAction: func(o ActionObservation) { observations <- o }}, Registry{
-		Handlers: map[Version]Handler{{"job", "1"}: oneAction},
-		Drivers:  map[Version]DriverFactory{{"test", "1"}: func(db.JobRun) (Driver, error) { return driver, nil }},
+		Handlers: map[Version]Handler{{Name: "job", Version: "1"}: oneAction},
+		Drivers:  map[Version]DriverFactory{{Name: "test", Version: "1"}: func(db.JobRun) (Driver, error) { return driver, nil }},
 	})
 	done := make(chan error, 1)
 	finished := make(chan struct{})
@@ -149,8 +149,8 @@ func TestActionObservationRequiresMatchingAcknowledgementAndDoesNotRepeatIO(t *t
 			}
 			var observations []ActionObservation
 			w := worker(t, fault, Config{OnAction: func(o ActionObservation) { observations = append(observations, o) }}, Registry{
-				Handlers: map[Version]Handler{{"job", "1"}: oneAction},
-				Drivers: map[Version]DriverFactory{{"test", "1"}: func(db.JobRun) (Driver, error) {
+				Handlers: map[Version]Handler{{Name: "job", Version: "1"}: oneAction},
+				Drivers: map[Version]DriverFactory{{Name: "test", Version: "1"}: func(db.JobRun) (Driver, error) {
 					return &testDriver{execute: func(context.Context, Action) Effect {
 						executed.Add(1)
 						return Effect{Status: db.EffectSucceeded}
@@ -189,8 +189,8 @@ func TestActionObservationDistinguishesFactoryFailureFromDriverExecution(t *test
 			setupAction(t, b, false)
 			var observations []ActionObservation
 			w := worker(t, b, Config{OnAction: func(o ActionObservation) { observations = append(observations, o) }}, Registry{
-				Handlers: map[Version]Handler{{"job", "1"}: oneAction},
-				Drivers: map[Version]DriverFactory{{"test", "1"}: func(db.JobRun) (Driver, error) {
+				Handlers: map[Version]Handler{{Name: "job", Version: "1"}: oneAction},
+				Drivers: map[Version]DriverFactory{{Name: "test", Version: "1"}: func(db.JobRun) (Driver, error) {
 					if kind == "factory_error" {
 						return nil, errors.New("private factory failure")
 					}
@@ -251,8 +251,8 @@ func TestActionObservationWaitsForUncooperativeDriverAfterAuthorityLoss(t *testi
 		PollInterval: 5 * time.Millisecond, OnAction: func(o ActionObservation) { observations <- o },
 	}
 	w := worker(t, fault, cfg, Registry{
-		Handlers: map[Version]Handler{{"job", "1"}: oneAction},
-		Drivers: map[Version]DriverFactory{{"test", "1"}: func(db.JobRun) (Driver, error) {
+		Handlers: map[Version]Handler{{Name: "job", Version: "1"}: oneAction},
+		Drivers: map[Version]DriverFactory{{Name: "test", Version: "1"}: func(db.JobRun) (Driver, error) {
 			return &testDriver{execute: func(ctx context.Context, _ Action) Effect {
 				<-ctx.Done()
 				close(cancelled)

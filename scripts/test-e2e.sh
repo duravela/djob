@@ -10,6 +10,7 @@ case "$arch" in
   x86_64|amd64) arch=amd64 ;;
   *) echo "Unsupported Docker architecture: $arch" >&2; exit 1 ;;
 esac
+GOWORK=off go -C test/e2e vet ./...
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/djob-e2e.XXXXXXXX")
 trap 'rm -rf "$build_dir"' EXIT
 if [[ -n ${DJOB_E2E_RELEASE_DIR:-} ]]; then

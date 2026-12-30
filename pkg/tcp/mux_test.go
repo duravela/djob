@@ -7,6 +7,7 @@ package tcp
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -623,79 +624,66 @@ func TestMuxFuzz(t *testing.T) {
 	}
 }
 
-func testMuxRouting(t *testing.T, addr string, listener net.Listener, header byte, message string) {
-	var wg sync.WaitGroup
-	wg.Add(1)
-
+// Keep testing.T calls out of the receiver. A failed dial or write can
+// return before Accept unblocks, so reporting the result must never block.
+func receiveRoutedMessage(listener net.Listener, message string) <-chan error {
+	result := make(chan error, 1)
 	go func() {
-		defer wg.Done()
 		conn, err := listener.Accept()
 		if err != nil {
-			t.Fatalf("failed to accept connection: %s", err.Error())
+			result <- fmt.Errorf("failed to accept connection: %w", err)
+			return
 		}
 		defer conn.Close()
 
-		// Read the message
 		buf := make([]byte, len(message))
 		if _, err := io.ReadFull(conn, buf); err != nil {
-			t.Fatalf("failed to read message: %s", err.Error())
+			result <- fmt.Errorf("failed to read message: %w", err)
+			return
 		}
-
 		if string(buf) != message {
-			t.Fatalf("unexpected message: got %s, want %s", buf, message)
+			result <- fmt.Errorf("unexpected message: got %s, want %s", buf, message)
+			return
 		}
+		result <- nil
 	}()
+	return result
+}
 
-	// Dial the multiplexer and send the message
+func testMuxRouting(t *testing.T, addr string, listener net.Listener, header byte, message string) {
+	t.Helper()
+	received := receiveRoutedMessage(listener, message)
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
-		t.Fatalf("failed to dial multiplexer: %s", err.Error())
+		t.Errorf("failed to dial multiplexer: %s", err)
+		return
 	}
 	defer conn.Close()
 
-	// Write the header byte and message
 	if _, err := conn.Write(append([]byte{header}, []byte(message)...)); err != nil {
-		t.Fatalf("failed to write message: %s", err.Error())
+		t.Errorf("failed to write message: %s", err)
+		return
 	}
-
-	wg.Wait()
+	if err := <-received; err != nil {
+		t.Error(err)
+	}
 }
 
 func testLayerRouting(t *testing.T, ly *Layer, message string, stopc chan struct{}) {
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		conn, err := ly.Accept()
-		if err != nil {
-			t.Fatalf("failed to accept connection: %s", err.Error())
-		}
-		defer conn.Close()
-
-		// Read the message
-		buf := make([]byte, len(message))
-		if _, err := io.ReadFull(conn, buf); err != nil {
-			t.Fatalf("failed to read message: %s", err.Error())
-		}
-
-		if string(buf) != message {
-			t.Fatalf("unexpected message: got %s, want %s", buf, message)
-		}
-	}()
-
-	// Dial the multiplexer and send the message
+	t.Helper()
+	received := receiveRoutedMessage(ly, message)
 	conn, err := ly.Dial(ly.addr.String(), 15*time.Second)
 	if err != nil {
-		t.Fatalf("failed to dial multiplexer: %s", err.Error())
+		t.Fatalf("failed to dial multiplexer: %s", err)
 	}
 	defer conn.Close()
 
-	// Write the header byte and message
 	if _, err := conn.Write([]byte(message)); err != nil {
-		t.Fatalf("failed to write message: %s", err.Error())
+		t.Fatalf("failed to write message: %s", err)
 	}
-
-	wg.Wait()
+	if err := <-received; err != nil {
+		t.Error(err)
+	}
 }
 
 // // func TestMuxSimple(t *testing.T) {

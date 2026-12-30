@@ -20,11 +20,12 @@ transitions in the engine. Changes to persisted state, wire schemas or retries
 must preserve persisted formats, supported protocol versions and uncertainty
 handling. Include migration and recovery implications in the proposed change.
 
-Run `./scripts/test-workspace.sh` for all workspace modules with race detection,
+Run `./scripts/test-workspace.sh` to vet and race-test all workspace modules,
 `python3 -m unittest discover -s scripts -p '*_test.py'` for release tools, and
 `./scripts/check-packaging.sh` for external consumer builds. Browser and Docker
 fixtures use `./scripts/test-console.sh`, `./scripts/test-console-shared.sh`
-and `./scripts/test-e2e.sh`; CI supplies their browser and Docker dependencies.
+and `./scripts/test-e2e.sh`. The latter also vets the standalone E2E module.
+CI supplies the browser and Docker dependencies.
 Do not include credentials, private configuration, production data or fabricated
 qualification results in contributions. Report security issues privately as
 described in [SECURITY.md](SECURITY.md).

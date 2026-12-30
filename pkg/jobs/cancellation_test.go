@@ -26,7 +26,7 @@ func TestCancellationDuringCleanupFinishesAndReleasesKnownQuiescentResource(t *t
 			return ctx.Err()
 		}
 	}}
-	w := worker(t, b, Config{}, Registry{Handlers: map[Version]Handler{{"job", "1"}: oneAction}, Drivers: map[Version]DriverFactory{{"test", "1"}: func(db.JobRun) (Driver, error) { return d, nil }}})
+	w := worker(t, b, Config{}, Registry{Handlers: map[Version]Handler{{Name: "job", Version: "1"}: oneAction}, Drivers: map[Version]DriverFactory{{Name: "test", Version: "1"}: func(db.JobRun) (Driver, error) { return d, nil }}})
 	type reply struct {
 		r   Result
 		err error

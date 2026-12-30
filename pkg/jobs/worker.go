@@ -69,10 +69,10 @@ func (w *Worker) Supports(run db.JobRun) bool {
 	if run.Definition.WorkerRelease != "" && (w.cfg.WorkerAdmission == nil || w.cfg.WorkerAdmission.DeploymentID != run.Definition.WorkerRelease) {
 		return false
 	}
-	if run.Runtime != db.StepRuntime || w.registry.Handlers[Version{run.Definition.Handler, run.Definition.HandlerVersion}] == nil {
+	if run.Runtime != db.StepRuntime || w.registry.Handlers[Version{Name: run.Definition.Handler, Version: run.Definition.HandlerVersion}] == nil {
 		return false
 	}
-	return run.Binding == nil || w.registry.Drivers[Version{run.Binding.Driver, run.Binding.DriverVersion}] != nil
+	return run.Binding == nil || w.registry.Drivers[Version{Name: run.Binding.Driver, Version: run.Binding.DriverVersion}] != nil
 }
 
 func newID() (string, error) {
@@ -319,11 +319,11 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 	if view.Run.Runtime != db.StepRuntime {
 		return Result{}, fmt.Errorf("unsupported runtime %q", view.Run.Runtime)
 	}
-	handler := w.registry.Handlers[Version{view.Run.Definition.Handler, view.Run.Definition.HandlerVersion}]
+	handler := w.registry.Handlers[Version{Name: view.Run.Definition.Handler, Version: view.Run.Definition.HandlerVersion}]
 	if handler == nil {
 		return Result{}, fmt.Errorf("versioned job handler is not registered")
 	}
-	if view.Run.Binding != nil && w.registry.Drivers[Version{view.Run.Binding.Driver, view.Run.Binding.DriverVersion}] == nil {
+	if view.Run.Binding != nil && w.registry.Drivers[Version{Name: view.Run.Binding.Driver, Version: view.Run.Binding.DriverVersion}] == nil {
 		return Result{}, fmt.Errorf("versioned job driver is not registered")
 	}
 	incarnation, err := newID()
@@ -576,7 +576,7 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 			effect.Error = e.work.Err().Error()
 		} else {
 			if driver == nil {
-				factory := w.registry.Drivers[Version{run.Binding.Driver, run.Binding.DriverVersion}]
+				factory := w.registry.Drivers[Version{Name: run.Binding.Driver, Version: run.Binding.DriverVersion}]
 				driver, err = factory(executionRun(*run))
 				if err == nil && driver == nil {
 					err = fmt.Errorf("driver factory returned nil")

@@ -34,7 +34,7 @@ func prepareEventConversation(t *testing.T, b *testBackend, held bool) {
 }
 
 func eventRegistry() Registry {
-	return Registry{Handlers: map[Version]Handler{{"conversation", "1"}: eventConversation}}
+	return Registry{Handlers: map[Version]Handler{{Name: "conversation", Version: "1"}: eventConversation}}
 }
 
 func deliverConversationEvent(t *testing.T, b Backend) *db.JobEvent {
@@ -236,7 +236,7 @@ func TestEventObservationTracksConsumptionIndependentlyOfJobSuccess(t *testing.T
 			prepareEventConversation(t, b, false)
 			var observations []EventConsumptionObservation
 			registry := eventRegistry()
-			registry.Handlers[Version{"conversation", "1"}] = func(v View) (Decision, error) {
+			registry.Handlers[Version{Name: "conversation", Version: "1"}] = func(v View) (Decision, error) {
 				if v.Event != nil {
 					return Decision{}, errors.New("private handler failure")
 				}
@@ -276,13 +276,13 @@ func TestEventObserverCancellationPreventsSubsequentDriverIO(t *testing.T) {
 		cancel() // The newly authorized action still needs a fresh local check.
 		observations <- o
 	}}, Registry{
-		Handlers: map[Version]Handler{{"job", "1"}: func(v View) (Decision, error) {
+		Handlers: map[Version]Handler{{Name: "job", Version: "1"}: func(v View) (Decision, error) {
 			if len(v.Run.State) == 0 {
 				return Decision{Kind: db.JobWait, State: []byte("waiting"), WaitKey: "reply"}, nil
 			}
 			return Decision{Kind: db.JobDoAction, State: []byte("next"), Operation: "do"}, nil
 		}},
-		Drivers: map[Version]DriverFactory{{"test", "1"}: func(db.JobRun) (Driver, error) {
+		Drivers: map[Version]DriverFactory{{Name: "test", Version: "1"}: func(db.JobRun) (Driver, error) {
 			factories.Add(1)
 			return nil, errors.New("driver must not be constructed after cancellation")
 		}},
