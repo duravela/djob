@@ -159,6 +159,9 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32, obser
 			if version >= JobCallbackCommandVersion {
 				required = jobCallbackFormat
 			}
+			if version >= JobCapacityCommandVersion {
+				required = jobCapacityFormat
+			}
 			// Format 19 requires this bucket even for installations with no sessions.
 			if tx.Bucket(metadataBucket).Get(formatKey)[0] < 19 {
 				if _, err := tx.CreateBucketIfNotExists(oidcLogoutBucket); err != nil {
@@ -167,7 +170,7 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32, obser
 			}
 		}
 		if tx.Bucket(metadataBucket).Get(formatKey)[0] < required {
-			if required >= jobCallbackFormat {
+			if required >= jobCallbackFormat && tx.Bucket(metadataBucket).Get(formatKey)[0] < jobCallbackFormat {
 				if err := tx.Bucket(metadataBucket).Put(jobObservationStartKey, binary.BigEndian.AppendUint64(nil, observation.index)); err != nil {
 					return StateResult{}, err
 				}
@@ -378,6 +381,9 @@ func transitionState(tx *bbolt.Tx, command StateCommand, result *StateResult) er
 		if channel.State != ChannelAvailable || channel.ActiveAttemptID != "" {
 			return reject("channel_busy", "channel is unavailable; expiry alone does not authorize takeover")
 		}
+		if err := checkResourceMaintenance(tx, channel.ID, command.At); err != nil {
+			return err
+		}
 		if channel.Epoch == ^uint64(0) {
 			return reject("exhausted", "channel epoch exhausted")
 		}
@@ -471,6 +477,9 @@ func transitionState(tx *bbolt.Tx, command StateCommand, result *StateResult) er
 		}
 		if channel.State != ChannelOwned || channel.ActiveAttemptID != "" {
 			return reject("channel_busy", "channel is occupied or draining")
+		}
+		if err := checkResourceMaintenance(tx, channel.ID, command.At); err != nil {
+			return err
 		}
 		run, err = readRecord[Run](tx, runsBucket, c.RunID)
 		if err != nil {

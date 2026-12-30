@@ -63,6 +63,10 @@ type JobDiagnostic struct {
 }
 
 type JobDiagnosticResource struct {
+	Capacity      uint32        `json:"capacity"`
+	InUse         uint32        `json:"in_use"`
+	Blocked       uint32        `json:"blocked"`
+	Maintenance   bool          `json:"maintenance"`
 	ID            string        `json:"id"`
 	State         ResourceState `json:"state"`
 	Granted       bool          `json:"granted"`

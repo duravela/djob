@@ -45,8 +45,12 @@ For a paused export with a 24-hour grant and a one-hour pause limit, a successfu
 
 Open **Review unresolved outcome** to inspect the retained run and action history. An authorized operator can use **Resolve unknown outcome** after independently verifying the outcome. The review binds the observed step and requires an attestation. It does not repeat the external action.
 
-A blocked resource still needs a separate platform decision. Open its resource record and verify physical quiescence before reviewing **Confirm quiescence** against the observed resource epoch. A lost session, elapsed lease, missing row or acknowledged cancellation cannot establish that the device is safe to reuse.
+A blocked resource still needs a separate platform decision. Open **Resources** and verify physical quiescence before reviewing **Confirm quiescence** against the blocked allocation's own epoch. The latest issued epoch can belong to a different owner. A lost session, elapsed lease, missing row or acknowledged cancellation cannot establish that the device is safe to reuse.
+
+## Draining shared capacity
+
+**In use / capacity** includes blocked units. For planned work choose **Place maintenance hold**, check the revision and record a reason. Refresh the allocations to verify that existing owners have drained. A linked gateway also requires checking its legacy owner. Resize only after every allocation is gone. **Reopen resource** allows new claims for unused units and preserves unresolved blocks. Review each decision separately using its request ID and [audit record](../../pkg/server/RESOURCE_CAPACITY.md).
 
 ## Rollout
 
-Update controllers and the console before using this view. This change adds a read endpoint and reuses the existing replicated lifecycle and recovery commands. It introduces no storage migration or new command version. Older controllers cannot serve diagnostics. Existing shared-session deployments should update all console instances together so each instance understands the lifecycle review.
+Update all controllers, recovery tools and console instances together. Reading diagnostics does not change the database format. Pool and maintenance commands can activate format 25. Follow the [coordinated upgrade procedure](../../sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery).

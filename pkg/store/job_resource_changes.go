@@ -25,7 +25,9 @@ func releasedJobResource(results []db.StateResult) bool {
 			if j.Grant != nil && j.Grant.Allowed {
 				return true
 			}
-			if j.Resource != nil && j.Resource.State == db.ResourceAvailable {
+			// Pool receipts omit peer allocations. A partial resolution or a
+			// reopen can admit one more job even if owners or blocks remain.
+			if r := j.Resource; r != nil && r.Maintenance == nil && (r.State == db.ResourceAvailable || r.Spec.Capacity > 1) {
 				return true
 			}
 			if r := j.Run; r != nil && len(r.Resources) > 0 && r.OwnerID == "" && r.AttemptCount > 0 {

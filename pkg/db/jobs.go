@@ -54,27 +54,49 @@ const (
 	ResourceBlocked   ResourceState = "blocked"
 )
 
+// MaxJobResourceCapacity bounds the allocation table loaded by a single claim.
+const MaxJobResourceCapacity = 64
+
 // ResourceSpec describes a canonical, cluster-wide contention boundary.
-// The initial profile is exclusive, including full duplex links.
+// Physical channels and duplex links remain exclusive.
 type ResourceSpec struct {
 	ID        string
 	Duplex    string // "none", "half", or "full"; a catalog fact, not group policy.
-	Capacity  uint32 // Currently exactly one. Other admission profiles can follow.
+	Capacity  uint32 // One slot per claiming attempt.
 	ChannelID string // Optional bridge to the existing gateway authority; equals ID.
 }
 
+// JobResourceAllocation is one independently fenced unit of a shared pool.
+type JobResourceAllocation struct {
+	Epoch                               uint64
+	State                               ResourceState
+	TenantID, RunID, AttemptID, OwnerID string
+	ChannelEpoch                        uint64
+	LeaseUntil, LastTransition          time.Time
+}
+
+type ResourceMaintenance struct {
+	Actor, Reason string
+	At            time.Time
+}
+
+// JobResource stores the epoch high-water mark even after the last release.
+// Exclusive resources keep their original, flat owner representation.
 type JobResource struct {
-	Spec           ResourceSpec
-	Revision       uint64
-	Epoch          uint64
-	State          ResourceState
-	TenantID       string
-	RunID          string
-	AttemptID      string
-	OwnerID        string
-	ChannelEpoch   uint64
-	LeaseUntil     time.Time
-	LastTransition time.Time
+	Spec                 ResourceSpec
+	Revision             uint64
+	Epoch                uint64
+	State                ResourceState
+	TenantID             string
+	RunID                string
+	AttemptID            string
+	OwnerID              string
+	ChannelEpoch         uint64
+	LeaseUntil           time.Time
+	LastTransition       time.Time
+	Allocations          []JobResourceAllocation `json:",omitempty"`
+	Maintenance          *ResourceMaintenance    `json:",omitempty"`
+	MaintenanceChangedAt time.Time               `json:",omitzero"`
 }
 
 type ResourceGrant struct {
@@ -114,6 +136,12 @@ type PutJobBinding struct {
 type PutJobResource struct {
 	Spec             ResourceSpec
 	ExpectedRevision uint64
+}
+type SetResourceMaintenance struct {
+	ResourceID       string
+	ExpectedRevision uint64
+	Hold             bool
+	Actor, Reason    string
 }
 type PutResourceGrant struct {
 	Grant            ResourceGrant
@@ -202,6 +230,8 @@ type ResolveJob struct {
 }
 
 type JobResolution struct {
+	MaintenanceOperation                                  string                   `json:",omitempty"`
+	ResourceRevision                                      uint64                   `json:",omitempty"`
 	LifecycleOperation                                    string                   `json:",omitempty"`
 	LifecycleRevision                                     uint64                   `json:",omitempty"`
 	LifecycleExpiresAt                                    time.Time                `json:",omitzero"`
@@ -239,6 +269,7 @@ type JobCommand struct {
 	PutDefinition                *PutJobDefinition                `json:",omitempty"`
 	PutBinding                   *PutJobBinding                   `json:",omitempty"`
 	PutResource                  *PutJobResource                  `json:",omitempty"`
+	SetMaintenance               *SetResourceMaintenance          `json:",omitempty"`
 	Grant                        *PutResourceGrant                `json:",omitempty"`
 	Launch                       *LaunchJob                       `json:",omitempty"`
 	Claim                        *ClaimJob                        `json:",omitempty"`
@@ -405,6 +436,10 @@ func (r *JobResult) clone() *JobResult {
 	out.Definition = cloneJobDefinition(r.Definition)
 	out.Binding = cloneJobBinding(r.Binding)
 	out.Resource = jobCopy(r.Resource)
+	if out.Resource != nil {
+		out.Resource.Allocations = append([]JobResourceAllocation(nil), r.Resource.Allocations...)
+		out.Resource.Maintenance = jobCopy(r.Resource.Maintenance)
+	}
 	out.Grant = jobCopy(r.Grant)
 	out.Action = cloneJobAction(r.Action)
 	out.Event = jobCopy(r.Event)

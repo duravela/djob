@@ -81,6 +81,13 @@ free-text stop reasons. Treat identifiers and wait keys as tenant data.
 Several observations can apply at once. A dispatch check is advisory.
 The engine checks current conditions again when it commits a claim.
 
+Each resource row includes numeric `capacity`, `in_use` (including
+`blocked`), and `blocked` counts, plus the `maintenance` flag. The
+`held` flag refers to this run's live allocation. A pool may still admit a
+claim while some of its units are blocked. The platform resource record
+lists the owners and exact epochs for [individual recovery](RESOURCE_CAPACITY.md).
+Tenant diagnostics omit peer identities and maintenance reasons.
+
 | Gate | Interpretation |
 | --- | --- |
 | `ready` | No local claim blocker was identified. Check worker availability, capabilities, release and dispatch health if the run remains queued. |
@@ -94,7 +101,8 @@ The engine checks current conditions again when it commits a claim.
 | `lifecycle_capacity` | The next claim would exceed current tenant lifecycle capacity for running jobs, resources or retained history. |
 | `attempts_exhausted`, `claim_budget` | The run lacks another attempt or enough pinned history budget to record a claim. |
 | `resource_denied`, `resource_busy`, `gateway_busy` | A grant is missing, another reservation holds the resource, or the backing gateway is occupied. Inspect the resource rows. |
-| `resource_blocked` | Reuse requires independent evidence of quiescence. A completed run can still leave a resource blocked. |
+| `resource_maintenance` | A platform hold bars new claims, even on a drained resource. Existing owners can finish. |
+| `resource_blocked` | This run has a blocked unit, or a full resource includes blocked units. Each blocked unit requires independent evidence of quiescence. |
 | `expired`, `stopped`, `cancelling` | A deadline is due or elapsed, a stop is committed, or cancellation is in progress. Inspect `status`, `lifecycle` and the owner separately. |
 | `effect_pending`, `effect_unknown`, `session_lost` | An action is authorized without a recorded outcome, the effect is uncertain, or the session cannot continue safely. Reconcile independently before considering repetition. |
 | `unknown`, `terminal` | The run needs outcome reconciliation, or it has a recorded success, failure or cancellation. Check for blocked resources separately. |

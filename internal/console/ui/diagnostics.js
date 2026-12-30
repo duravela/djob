@@ -21,6 +21,7 @@ const gates = {
   wait_event_or_timer: ['Waiting for input or time', 'A matching inbox event or the scheduled wake time can make the run eligible.'],
   timer_due: ['Wake time reached', 'The clock has reached the wake time. Dispatch still requires a committed transition.'],
   resource_denied: ['Resource access missing', 'Inspect the tenant grant for each required resource.'],
+  resource_maintenance: ['Maintenance hold', 'New reservations wait until a platform operator reopens the resource. Existing owners can drain.'],
   resource_blocked: ['Resource blocked', 'A platform operator must independently establish quiescence before clearing the block.'],
   resource_busy: ['Resource occupied', 'Another reservation must release the required resource before this job can claim it.'],
   gateway_busy: ['Gateway unavailable', 'A separate channel reservation prevents this claim. Inspect the gateway authority.'],
@@ -114,8 +115,8 @@ export const views = [
   ['Paused', r => r.status === 'paused' || r.pause_requested && !terminal(r)],
   ['Waiting', r => r.status === 'waiting'],
   ['No progress for 15m', (r, now) => !terminal(r) && progressAge(r, now) >= 900000],
-  ['Contention', r => r.gates.some(g => ['resource_denied','resource_blocked','resource_busy','gateway_busy','tenant_full','group_full','lifecycle_capacity'].includes(g))],
-  ['Unresolved', r => r.status === 'unknown' || r.gates.includes('effect_unknown') || r.resources?.some(x => x.state === 'blocked')],
+  ['Contention', r => r.gates.some(g => ['resource_denied','resource_blocked','resource_busy','resource_maintenance','gateway_busy','tenant_full','group_full','lifecycle_capacity'].includes(g))],
+  ['Unresolved', r => r.status === 'unknown' || r.gates.includes('effect_unknown') || r.resources?.some(x => x.state === 'blocked' || x.blocked > 0)],
   ['Legacy', r => r.legacy],
 ];
 
@@ -163,11 +164,12 @@ function resourcePanel(r, identity) {
       owner = link('diagnostics', x.owner_tenant_id, x.owner_run_id, `${x.owner_tenant_id} / ${x.owner_run_id}`);
     }
     return `<tr><th scope="row">${name}</th><td>${x.granted ? 'Granted' : 'No grant'}</td>
-      <td><span class="status ${e(x.state)}">${e(x.state)}</span>${x.gateway_busy ? ' · Gateway busy' : ''}</td><td>${owner}</td></tr>`;
+      <td><span class="status ${e(x.state)}">${e(x.state)}</span>${x.gateway_busy ? ' · Gateway busy' : ''}${x.maintenance ? ' · Maintenance hold' : ''}
+      ${x.capacity ? `<small>${e(x.in_use || 0)} / ${e(x.capacity)} in use · ${e(x.blocked || 0)} blocked</small>` : ''}</td><td>${owner}</td></tr>`;
   }).join('');
   return `<section class="diag-section"><h2>Resource ownership</h2>
     <div class="table-scroll"><table aria-label="Resource ownership"><thead><tr><th>Resource</th><th>Access</th><th>State</th><th>Reservation</th></tr></thead><tbody>${rows}</tbody></table></div>
-    ${r.resources.some(x => x.state === 'blocked') ? '<p class="warning">Resolving a run does not release a blocked resource. A platform operator must confirm physical quiescence separately.</p>' : ''}</section>`;
+    ${r.resources.some(x => x.state === 'blocked' || x.blocked > 0) ? '<p class="warning">Resolving a run does not release a blocked resource. A platform operator must confirm physical quiescence separately.</p>' : ''}</section>`;
 }
 
 export function diagnosticDetail(page, identity) {

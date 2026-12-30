@@ -37,7 +37,7 @@ roles and audit lookup. A job writer cannot change its own limits.
 
 ## Default budgets
 
-These are the v28 through v31 [defaults](../lifecycle.go). A platform operator can
+These are the v28 through v32 [defaults](../lifecycle.go). A platform operator can
 replace the complete policy. Individual limits are pinned at launch.
 Tenant ceilings apply to subsequent growth immediately. A lower ceiling
 does not evict an owner or erase a receipt.
@@ -279,7 +279,11 @@ under quota pressure and leaves prior notifications intact.
    run transitions. If background services cannot be isolated, perform
    a coordinated stop and upgrade. The first replicated v31 job command
    activates database format 24 even on rejection. Ordinary launches,
-   renewals, purges and scheduled work can activate it. Older binaries must
+   renewals, purges and scheduled work can activate it. A replicated
+   [pool or maintenance command](../../../pkg/server/RESOURCE_CAPACITY.md)
+   activates format 25 (v32), even on rejection or receipt replay. This
+   preserves the original observation baseline for v31 runs. Update the
+   console and strict JSON clients for the additive resource fields. Older binaries must
    stay off activated data. Upgrade independent workers as well for the
    final deadline check after driver setup. Worker v1/v2 message schemas
    are unchanged.
@@ -295,7 +299,7 @@ under quota pressure and leaves prior notifications intact.
    resuming execution. Inspect deadlines, grant revisions and charges
    after recovery. Restore refuses a missing activated lifecycle bucket.
 
-Existing v28, v29 and v30 log entries replay under their original rules. A
+Existing v28 through v31 log entries replay under their original rules. A
 retry of the same request retains its receipt. The upgrade does not refund
 old charges, reopen elapsed grants or undo a provider submission. Reconcile
 any unresolved external work before issuing a replacement.

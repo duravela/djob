@@ -2,12 +2,13 @@ import {test, expect} from '@playwright/test';
 const controller = () => 'http://127.0.0.1:' + process.env.DJOB_CONSOLE_TEST_HTTP_PORT;
 const target = () => 'http://127.0.0.1:' + process.env.DJOB_CONSOLE_TEST_TARGET_PORT;
 const bytes = value => Buffer.from(JSON.stringify(value)).toString('base64');
-async function mutate(page, id, operation, value) {
-  const response = await page.request.post(controller() + '/api/jobs/v1/mutate', {headers: {Authorization: 'Bearer ' + process.env.DJOB_CONSOLE_PLATFORM_TOKEN}, data: {tenant_id: operation === 'put_resource' ? '' : 'alpha', command: {request_id: 'recovery-fixture/' + id, at: new Date().toISOString()}, [operation]: value}});
+async function mutate(page, id, operation, value, tenant = 'alpha') {
+  const response = await page.request.post(controller() + '/api/jobs/v1/mutate', {headers: {Authorization: 'Bearer ' + process.env.DJOB_CONSOLE_PLATFORM_TOKEN}, data: {tenant_id: operation === 'put_resource' ? '' : tenant, command: {request_id: 'recovery-fixture/' + id, at: new Date().toISOString()}, [operation]: value}});
   expect(response.ok(), await response.text()).toBeTruthy();
 }
-async function getRun(page, id) {
-  const response = await page.request.post(controller() + '/api/jobs/v1/get', {headers: {Authorization: 'Bearer ' + process.env.DJOB_CONSOLE_READER_TOKEN}, data: {reference: {kind: 'RUN', tenant_id: 'alpha', id}}});
+async function getRun(page, id, tenant = 'alpha') {
+  const token = tenant === 'alpha' ? process.env.DJOB_CONSOLE_READER_TOKEN : process.env.DJOB_CONSOLE_PLATFORM_TOKEN;
+  const response = await page.request.post(controller() + '/api/jobs/v1/get', {headers: {Authorization: 'Bearer ' + token}, data: {reference: {kind: 'RUN', tenant_id: tenant, id}}});
   expect(response.ok()).toBeTruthy(); return (await response.json()).run;
 }
 async function unknown(page, id) {
@@ -139,4 +140,157 @@ test('resource recovery binds a global epoch and rejects a stale blocked snapsho
   const resource = (await actual.json()).resource;
   expect(resource.state).toBe('available');
   expect(resource.epoch || '0').toBe('0');
+});
+
+test('platform holds a real pool, lets existing conversations drain and reopens queued admission', async ({page, browser}) => {
+  const id = 'recovery-pool';
+  const dialog = page.getByRole('dialog');
+  const click = name => page.getByRole('button', {name, exact: true}).click();
+  const open = () => page.getByRole('link', {name: id, exact: true}).click();
+  const review = async () => {
+    await click('Review request');
+    await expect(dialog.getByRole('heading', {name: 'Review changes', exact: true})).toBeVisible();
+    return JSON.parse(await dialog.locator('pre').first().innerText());
+  };
+  const submit = async audit => {
+    await click('Confirm and submit');
+    await expect(dialog.getByRole('heading', {name: 'Change confirmed', exact: true})).toBeVisible();
+    if (audit) {
+      await click('Inspect ' + audit + ' audit');
+      await expect(dialog.getByText('console/platform', {exact: true})).toBeVisible();
+      await click('Back to review');
+    }
+    await click('Done');
+    await expect(dialog).not.toBeVisible();
+  };
+  const maintenance = async (hold, expected_revision) => {
+    await click(hold ? 'Place maintenance hold' : 'Reopen resource');
+    const reason = hold ? 'Replace the storage array' : 'Replacement verified';
+    await page.getByLabel('Maintenance reason').fill(reason);
+    const q = await review();
+    expect(q.tenant_id).toBeUndefined();
+    expect(q.set_maintenance).toEqual({resource_id: id, hold, reason, expected_revision});
+    await submit('maintenance');
+  };
+  await page.goto('/#/resources?tenant=alpha');
+  await page.getByLabel('API credential', {exact: true}).fill(process.env.DJOB_CONSOLE_PLATFORM_TOKEN);
+  await click('Sign in');
+  await click('New resource');
+  await page.getByLabel('ID', {exact: true}).fill(id);
+  await page.getByLabel('Capacity', {exact: true}).fill('2');
+  await page.getByLabel('Duplex profile').selectOption('half');
+  await click('Review request');
+  await expect(dialog).toContainText('require a capacity of 1');
+  await page.getByLabel('Duplex profile').selectOption('none');
+  expect((await review()).put_resource.spec.capacity).toBe(2);
+  await submit();
+  await open();
+  await click('Edit');
+  await expect(page.getByLabel('Capacity', {exact: true})).toHaveValue('2');
+  await page.getByLabel('Capacity', {exact: true}).fill('3');
+  const edit = (await review()).put_resource;
+  expect(edit.expected_revision).toBe('1');
+  expect(edit.spec.capacity).toBe(3);
+  await submit();
+
+  const peer = id + '-peer';
+  await mutate(page, peer, 'put_tenant', {max_running: '1'}, peer);
+  const tenant = key => key === '-second' ? peer : 'alpha';
+
+  // This fixture only waits for a finish command. It never dispatches an
+  // external operation through the resource-free HTTP driver.
+  for (const owner of ['alpha', peer]) {
+    await mutate(page, id + '-grant-' + owner, 'put_grant', {resource_id: id, allowed: true}, owner);
+    await mutate(page, id + '-binding-' + owner, 'put_binding', {binding: {id, driver: 'http', driver_version: '1', config: bytes({operations: [{name: 'execute', method: 'POST', url: target() + '/effects/unused'}]})}}, owner);
+    await mutate(page, id + '-definition-' + owner, 'put_definition', {definition: {id, runtime: 'steps/v1', handler: 'conversation', handler_version: '1', binding_id: id, resources: [id], input: bytes({operations: ['execute'], max_actions: 1, idle_timeout_ns: 60000000000})}}, owner);
+  }
+  const launch = async key => mutate(page, id + '-launch-' + key, 'launch', {definition_id: id, definition_revision: '1', run_id: id + key}, tenant(key));
+  const wait = async (key, status) => expect.poll(async () => (await getRun(page, id + key, tenant(key))).status).toBe(status);
+  const finish = async key => {
+    await mutate(page, id + '-finish-' + key, 'signal', {run_id: id + key, event_id: 'conversation/1/1', key: 'conversation/1/1', data: bytes({finish: true})}, tenant(key));
+    await wait(key, 'succeeded');
+  };
+  await launch('-first'); await wait('-first', 'waiting');
+  await launch('-second'); await wait('-second', 'waiting');
+  await open();
+  await expect(dialog).toContainText('2 / 3 · 0 blocked');
+  await expect(dialog.getByRole('button', {name: 'Edit', exact: true})).toHaveCount(0);
+  await maintenance(true, '2');
+  await open();
+  await expect(dialog.getByText('Replace the storage array', {exact: true})).toBeVisible();
+  await expect(dialog.getByText('console/platform', {exact: true})).toBeVisible();
+  const table = dialog.getByRole('table', {name: 'Resource allocations'});
+  await expect(table).toContainText(id + '-first');
+  await expect(table).toContainText(id + '-second');
+  await page.setViewportSize({width: 390, height: 844});
+  expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBeTruthy();
+  await launch('-third');
+  await finish('-first');
+  await dialog.getByRole('button', {name: 'Refresh', exact: true}).click();
+  await expect(dialog).toContainText('1 / 3 · 0 blocked');
+  await expect(dialog).toContainText('New claims on hold');
+  await expect(table).toContainText(id + '-second');
+  await expect(table).not.toContainText(id + '-first');
+  expect((await getRun(page, id + '-third')).status).toBe('ready');
+  const reader = await browser.newContext();
+  try {
+    const scoped = await reader.newPage();
+    await scoped.goto('/#/diagnostics?tenant=alpha&id=' + id + '-third');
+    await scoped.getByLabel('API credential', {exact: true}).fill(process.env.DJOB_CONSOLE_READER_TOKEN);
+    await scoped.getByRole('button', {name: 'Sign in', exact: true}).click();
+    const ownership = scoped.getByRole('table', {name: 'Resource ownership'});
+    await expect(ownership).toContainText('Maintenance hold');
+    await expect(ownership).toContainText('1 / 3 in use');
+    await expect(scoped.getByText('Maintenance hold', {exact: true})).toBeVisible();
+    await expect(scoped.locator('body')).not.toContainText(peer);
+    await expect(scoped.locator('body')).not.toContainText('Replace the storage array');
+    await expect(ownership.getByRole('link')).toHaveCount(0);
+  } finally { await reader.close(); }
+  await maintenance(false, '3');
+  await wait('-third', 'waiting');
+  await open();
+  await expect(dialog.getByRole('button', {name: 'Place maintenance hold'})).toBeVisible();
+  await expect(table).toContainText(id + '-third');
+  await finish('-second'); await finish('-third');
+});
+
+test('mixed pool recovery selects one exact blocked epoch and rejects stale evidence', async ({page}) => {
+  const id = 'recovery-pool-stale';
+  const spec = {id, duplex: 'none', capacity: 4};
+  await mutate(page, id, 'put_resource', {spec});
+  // Model an old replica that shows two blocks and one unrelated live owner.
+  const selected = '9007199254740993', latest = '9007199254740999';
+  await page.route('**/api/console/v1/query/get', async route => {
+    const {reference} = route.request().postDataJSON();
+    if (reference.kind !== 'RESOURCE' || reference.id !== id) return route.continue();
+    await route.fulfill({json: {reference, resource: {spec, revision: '1', state: 'owned', epoch: latest,
+      maintenance: {actor: 'platform', reason: '<inspection>'},
+      allocations: [
+        {state: 'blocked', epoch: selected, owner_tenant_id: 'alpha', run_id: 'verify-this'},
+        {state: 'blocked', epoch: '9007199254740995', owner_tenant_id: 'beta', run_id: 'other-block'},
+        {state: 'owned', epoch: latest, owner_tenant_id: 'gamma', run_id: 'still-active'},
+      ],
+    }}});
+  });
+  await page.goto('/#/resources?tenant=alpha&id=' + id);
+  await page.getByLabel('API credential', {exact: true}).fill(process.env.DJOB_CONSOLE_PLATFORM_TOKEN);
+  const click = name => page.getByRole('button', {name, exact: true}).click();
+  await click('Sign in');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('3 / 4 · 2 blocked');
+  await expect(dialog.getByText('<inspection>', {exact: true})).toBeVisible();
+  await expect(dialog.getByRole('button', {name: /Confirm quiescence/})).toHaveCount(2);
+  await click('Confirm quiescence for epoch ' + selected);
+  await expect(page.getByLabel('Expected resource epoch')).toHaveValue(selected);
+  await expect(dialog).toContainText('verify-this');
+  await expect(dialog).not.toContainText('other-block');
+  await page.getByLabel('Evidence and reason').fill('Verified the first connection is closed.');
+  await page.getByLabel('I independently verified that prior access and device activity have stopped.').check();
+  await click('Review request');
+  await expect(dialog.getByRole('heading', {name: 'Review changes'})).toBeVisible();
+  const envelope = JSON.parse(await dialog.locator('pre').first().innerText());
+  expect(envelope.resolve_resource.expected_epoch).toBe(selected);
+  await click('Confirm and submit');
+  await expect(dialog.getByRole('heading', {name: 'Request rejected'})).toBeVisible();
+  expect(JSON.parse(await dialog.locator('pre').first().innerText())).toEqual(envelope);
 });

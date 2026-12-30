@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {canResolveRun, canResolveResource, buildRecoveryMutation} from './recovery.js';
+import {canResolveRun, canResolveResource, buildRecoveryMutation, resourceAllocations,
+  canSetMaintenance, buildMaintenanceMutation, checkResourceAudit} from './recovery.js';
 
 const run = {reference: {kind: 'RUN', tenant_id: 'alpha', id: 'job'}, run: {id: 'job', status: 'unknown', step: '9007199254740993'}};
 const resource = {reference: {kind: 'RESOURCE', id: 'bus'}, resource: {spec: {id: 'bus'}, state: 'blocked', epoch: '18446744073709551615'}};
@@ -51,4 +52,56 @@ test('history deletion binds exact known terminal checkpoint and completion cuto
  assert.throws(()=>buildPurgeMutation(fields({attested:''}),record));
  const audit={reference:{kind:'DELETION',tenant_id:'alpha',id:'done'},deletion:{run_id:'done',status:'failed',step:'9007199254740993',finished_at:record.run.last_transition}};
  assert.equal(canPurgeRun(platform,audit),true);assert.equal(canPurgeRun(platform,{...audit,deletion:{...audit.deletion,cleanup_complete:true}}),false);
+});
+
+const pool = {reference: {kind: 'RESOURCE', id: 'pool'}, resource: {
+  spec: {id: 'pool', capacity: 4}, revision: '9007199254740993', state: 'owned', epoch: '9007199254741002',
+  allocations: [
+    {epoch: '9007199254740993', state: 'blocked', owner_tenant_id: 'alpha'},
+    {epoch: '9007199254740994', state: 'blocked', owner_tenant_id: 'beta'},
+    {epoch: '9007199254740996', state: 'owned', owner_tenant_id: 'alpha'},
+  ],
+}};
+
+test('pool recovery requires an exact blocked epoch independent of the latest reservation and of any hold', () => {
+  const held = {...pool, resource: {...pool.resource, maintenance: {actor: 'platform', reason: 'Repair'}}};
+  assert.deepEqual(resourceAllocations(held.resource), pool.resource.allocations);
+  assert.deepEqual(resourceAllocations(resource.resource), [resource.resource]);
+  assert.deepEqual(resourceAllocations({...pool.resource, state: 'blocked', allocations: undefined}), []);
+  for (const invalid of [undefined, '9007199254740996', '9007199254740992', 9007199254740994, pool.resource.epoch]) {
+    assert.equal(canResolveResource(platform, held, invalid), false);
+    assert.throws(() => buildRecoveryMutation('resolve_resource', fields(), held, invalid));
+  }
+  for (const {epoch} of pool.resource.allocations.slice(0, 2)) {
+    assert.equal(canResolveResource(platform, held, epoch), true);
+    assert.equal(canResolveResource(operator, held, epoch), false);
+    const q = buildRecoveryMutation('resolve_resource', fields({expected_epoch: pool.resource.epoch}), held, epoch);
+    assert.deepEqual(q.resolve_resource, {resource_id: 'pool', expected_epoch: epoch, reason: 'Independently reconciled', quiescent: true});
+    const pending = {request: q, request_id: 'resolve'};
+    const audit = {actor: 'op', request_id: 'resolve', resource_id: 'pool', epoch, quiescent: true, reason: q.resolve_resource.reason};
+    checkResourceAudit(pending, audit);
+    assert.throws(() => checkResourceAudit(pending, {...audit, epoch: pool.resource.epoch}));
+  }
+  const duplicate = {...pool, resource: {...pool.resource, allocations: [...pool.resource.allocations, pool.resource.allocations[0]]}};
+  assert.equal(canResolveResource(platform, duplicate, '9007199254740993'), false);
+});
+
+test('hold and reopen bind authenticated platform snapshots, require byte-bounded reasons and verify audit correspondence', () => {
+  assert.equal(canSetMaintenance(platform, pool), true);
+  for (const actor of [operator, {role: 'reader'}, {role: 'writer'}]) assert.equal(canSetMaintenance(actor, pool), false);
+  for (const revision of [undefined, '0', 1234, '18446744073709551615']) {
+    assert.equal(canSetMaintenance(platform, {...pool, resource: {...pool.resource, revision}}), false);
+  }
+  for (const reason of [' ', '界'.repeat(1366)]) assert.throws(() => buildMaintenanceMutation(fields({reason}), pool));
+  for (const maintenance of [undefined, {actor: 'platform', reason: 'Repair'}]) {
+    const record = {...pool, resource: {...pool.resource, maintenance}};
+    const request = buildMaintenanceMutation(fields({reason: ' scheduled ', hold: !maintenance ? 'false' : 'true', expected_revision: '2', resource_id: 'other'}), record);
+    assert.deepEqual(request, {set_maintenance: {resource_id: 'pool', expected_revision: '9007199254740993', hold: !maintenance, reason: 'scheduled'}});
+    const pending = {request, request_id: 'ticket'};
+    const audit = {actor: 'op', request_id: 'ticket', resource_id: 'pool', maintenance_operation: maintenance ? 'reopen' : 'hold', resource_revision: '9007199254740994', reason: 'scheduled'};
+    checkResourceAudit(pending, audit);
+    for (const patch of [{request_id: 'other'}, {resource_id: 'other'}, {resource_revision: '9007199254740993'}, {maintenance_operation: 'invalid'}, {reason: 'different'}]) {
+      assert.throws(() => checkResourceAudit(pending, {...audit, ...patch}));
+    }
+  }
 });

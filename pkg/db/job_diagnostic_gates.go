@@ -165,9 +165,18 @@ func (d *JobDiagnostic) observeResource(tx *bbolt.Tx, run *JobRun, id string, no
 		return fmt.Errorf("inconsistent diagnostic resource")
 	}
 	r.State = res.State
-	sameRun := res.TenantID == run.TenantID && res.RunID == run.ID
-	r.Held = sameRun && res.State == ResourceOwned && run.OwnerID != "" &&
-		res.OwnerID == run.OwnerID && res.AttemptID == run.AttemptID
+	r.Capacity, r.Maintenance = res.Spec.Capacity, res.Maintenance != nil
+	for _, a := range res.reservations() {
+		r.InUse++
+		if a.State == ResourceBlocked {
+			r.Blocked++
+			if a.TenantID == run.TenantID && a.RunID == run.ID {
+				d.gate("resource_blocked")
+			}
+		}
+	}
+	owner := res.AllocationFor(run)
+	r.Held = run.OwnerID != "" && owner != nil && owner.State == ResourceOwned
 	if platform {
 		r.OwnerTenantID, r.OwnerRunID = res.TenantID, res.RunID
 	}
@@ -182,20 +191,19 @@ func (d *JobDiagnostic) observeResource(tx *bbolt.Tx, run *JobRun, id string, no
 		}
 	}
 	d.Resources = append(d.Resources, r)
-	if sameRun && res.State == ResourceBlocked {
-		d.gate("resource_blocked")
-	}
 	if run.Status == JobReady {
 		switch {
 		case !r.Granted:
 			d.gate("resource_denied")
-		case res.State == ResourceBlocked:
+		case r.Maintenance:
+			d.gate("resource_maintenance")
+		case !res.CanClaim() && r.Blocked > 0:
 			d.gate("resource_blocked")
-		case res.State != ResourceAvailable:
+		case !res.CanClaim():
 			d.gate("resource_busy")
 		case r.GatewayBusy:
 			d.gate("gateway_busy")
-		case now.Before(res.LastTransition):
+		case now.Before(res.LastTransition) || now.Before(res.MaintenanceChangedAt):
 			d.gate("clock_behind")
 		}
 	}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"math"
 	"time"
 
 	"github.com/duravela/djob/pkg/db"
@@ -25,7 +26,7 @@ func publicJobMutation(p *apiCredential, q *jp.MutationRequest) (*db.JobCommand,
 		}
 	case *jp.MutationRequest_PutTenant, *jp.MutationRequest_PutBinding, *jp.MutationRequest_PutGrant, *jp.MutationRequest_PutLimits, *jp.MutationRequest_PutRetention, *jp.MutationRequest_PutConfigurationLimits:
 		role, platform = APIOperator, true
-	case *jp.MutationRequest_PutResource, *jp.MutationRequest_ResolveResource:
+	case *jp.MutationRequest_PutResource, *jp.MutationRequest_ResolveResource, *jp.MutationRequest_SetMaintenance:
 		role, platform, global = APIOperator, true, true
 	case *jp.MutationRequest_ResolveRun, *jp.MutationRequest_Purge, *jp.MutationRequest_CompactReceipts, *jp.MutationRequest_CompactConfigurationReceipts:
 		role = APIOperator
@@ -218,6 +219,19 @@ func publicJobMutation(p *apiCredential, q *jp.MutationRequest) (*db.JobCommand,
 		x := v.Signal
 		ref.Kind, ref.RunId, ref.Id = jp.Kind_EVENT, x.RunId, x.EventId
 		c.Signal = &db.SignalJob{TenantID: tenant, RunID: x.RunId, EventID: x.EventId, Key: x.Key, Data: x.Data}
+	case *jp.MutationRequest_SetMaintenance:
+		if v == nil || v.SetMaintenance == nil || v.SetMaintenance.Hold == nil {
+			return nil, nil, invalidJobMutation()
+		}
+		x := v.SetMaintenance
+		if x.ExpectedRevision == 0 || x.ExpectedRevision == math.MaxUint64 {
+			return nil, nil, status.Error(codes.InvalidArgument, "maintenance requires an exact, incrementable resource revision")
+		}
+		if err := resolutionReason(x.Reason); err != nil {
+			return nil, nil, err
+		}
+		ref.Kind, ref.Id = jp.Kind_RESOURCE, x.ResourceId
+		c.SetMaintenance = &db.SetResourceMaintenance{ResourceID: x.ResourceId, ExpectedRevision: x.ExpectedRevision, Hold: x.GetHold(), Actor: p.subject, Reason: x.Reason}
 	case *jp.MutationRequest_ResolveResource:
 		if v == nil || v.ResolveResource == nil {
 			return nil, nil, invalidJobMutation()

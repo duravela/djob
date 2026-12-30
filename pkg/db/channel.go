@@ -519,6 +519,11 @@ func (c StateCommand) CommandVersion() uint32 {
 // A field that was unavailable to an older writer still raises the minimum.
 func (c StateCommand) versionForEnvelope(envelope uint32) uint32 {
 	if j := c.Job; j != nil {
+		// Earlier writers could propose a capacity above one, but always
+		// rejected it. Replay that decision even on an upgraded database.
+		if j.SetMaintenance != nil || envelope >= JobCapacityCommandVersion && j.PutResource != nil && j.PutResource.Spec.Capacity > 1 {
+			return JobCapacityCommandVersion
+		}
 		if j.OperationHint != nil || j.Control != nil && (j.Control.Change.GrantCallback != nil || j.Control.Change.RevokeCallback) {
 			return JobCallbackCommandVersion
 		}

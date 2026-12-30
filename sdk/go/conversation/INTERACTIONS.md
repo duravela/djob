@@ -214,6 +214,11 @@ adopt it explicitly during rollout.
 
 ## Choose a resource boundary
 
+A [pool](../../../pkg/server/RESOURCE_CAPACITY.md) reserves one unit per
+attempt. Unknown outcomes keep the affected units blocked. A maintenance
+hold stops new claims while existing owners can continue to drain. Keep
+the reservation while a provider operation consumes constrained capacity.
+
 A claim always acquires the complete sorted union of the pinned definition,
 group and binding requirements plus current phase resources. A phase can
 replace its own extra requirements only at an unowned paused checkpoint.
@@ -318,8 +323,9 @@ Follow the [upgrade and recovery procedure](LIFECYCLES.md#upgrade-and-recovery)
 before resuming traffic. The first v31 run command activates format 24,
 including ordinary launches and rejected commands that reach the state
 machine. The v27 control, v28 lifecycle, v29 recovery and v30 coordination
-records remain readable. Worker protocol versions and the public Jobs protobuf schema
-are unchanged. Upgrade independent workers to enforce the final
+records remain readable. Pool registration and maintenance can activate
+format 25 (v32). The Jobs protobuf adds resource fields and a maintenance
+mutation. Worker protocol versions are unchanged. Upgrade independent workers to enforce the final
 [submission deadline check](../handlers/OPERATIONS.md#recovery-timers-and-exclusion).
 
 ## Executable checks

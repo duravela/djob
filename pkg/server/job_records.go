@@ -184,7 +184,23 @@ func genericRecord(d db.JobRecord, summary bool) *jp.Record {
 	case d.Resource != nil:
 		v := d.Resource
 		r.Reference.Kind, r.Reference.Id = jp.Kind_RESOURCE, v.Spec.ID
-		r.Value = &jp.Record_Resource{Resource: &jp.Resource{Spec: genericSpec(v.Spec), Revision: v.Revision, Epoch: v.Epoch, State: string(v.State), OwnerTenantId: v.TenantID, RunId: v.RunID, AttemptId: v.AttemptID, OwnerId: v.OwnerID, ChannelEpoch: v.ChannelEpoch, LeaseUntil: timestamp(v.LeaseUntil), LastTransition: timestamp(v.LastTransition)}}
+		resource := &jp.Resource{
+			Spec: genericSpec(v.Spec), Revision: v.Revision, Epoch: v.Epoch, State: string(v.State),
+			MaintenanceChangedAt: timestamp(v.MaintenanceChangedAt),
+			OwnerTenantId:        v.TenantID, RunId: v.RunID, AttemptId: v.AttemptID, OwnerId: v.OwnerID,
+			ChannelEpoch: v.ChannelEpoch, LeaseUntil: timestamp(v.LeaseUntil), LastTransition: timestamp(v.LastTransition),
+		}
+		if h := v.Maintenance; h != nil {
+			resource.Maintenance = &jp.ResourceMaintenance{Actor: h.Actor, Reason: h.Reason, At: timestamp(h.At)}
+		}
+		for _, a := range v.Reservations() {
+			resource.Allocations = append(resource.Allocations, &jp.ResourceAllocation{
+				Epoch: a.Epoch, State: string(a.State), OwnerTenantId: a.TenantID, RunId: a.RunID,
+				AttemptId: a.AttemptID, OwnerId: a.OwnerID, ChannelEpoch: a.ChannelEpoch,
+				LeaseUntil: timestamp(a.LeaseUntil), LastTransition: timestamp(a.LastTransition),
+			})
+		}
+		r.Value = &jp.Record_Resource{Resource: resource}
 	case d.Grant != nil:
 		v := d.Grant
 		r.Reference.Kind, r.Reference.TenantId, r.Reference.Id = jp.Kind_GRANT, v.TenantID, v.ResourceID
@@ -219,7 +235,7 @@ func genericRecord(d db.JobRecord, summary bool) *jp.Record {
 	case d.Resolution != nil:
 		v := d.Resolution
 		r.Reference.Kind, r.Reference.TenantId, r.Reference.Id = jp.Kind_RESOLUTION, v.TenantID, v.RequestID
-		r.Value = &jp.Record_Resolution{Resolution: &jp.Resolution{RequestId: v.RequestID, TenantId: v.TenantID, RunId: v.RunID, ResourceId: v.ResourceID, Actor: v.Actor, Reason: v.Reason, Epoch: v.Epoch, Status: string(v.Status), Quiescent: v.Quiescent, At: timestamp(v.At)}}
+		r.Value = &jp.Record_Resolution{Resolution: &jp.Resolution{RequestId: v.RequestID, TenantId: v.TenantID, RunId: v.RunID, ResourceId: v.ResourceID, Actor: v.Actor, Reason: v.Reason, Epoch: v.Epoch, Status: string(v.Status), Quiescent: v.Quiescent, At: timestamp(v.At), MaintenanceOperation: v.MaintenanceOperation, ResourceRevision: v.ResourceRevision}}
 	}
 	return r
 }

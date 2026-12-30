@@ -116,3 +116,17 @@ test('audit inspection matches the retained review and escapes operator evidence
   const route = readRoute('#/diagnostics?tenant=reports&id=r%2B1', operator, {diagnostics: {kind: 'DIAGNOSTIC'}});
   assert.equal(route.reference.id, 'r+1');
 });
+
+test('maintenance and partly blocked capacity remain visible when a peer still owns another allocation', () => {
+  const page = snapshot(), run = page.runs[0];
+  run.gates = ['resource_maintenance'];
+  Object.assign(run.resources[0], {capacity: 3, in_use: 2, blocked: 1, maintenance: true});
+  const filters = views.filter(([, filter]) => filter(run, Date.parse(page.observed_at))).map(([label]) => label);
+  assert.ok(filters.includes('Contention'));
+  assert.ok(filters.includes('Unresolved'));
+  assert.match(diagnosticList(page, operator), /Maintenance hold/);
+  const html = diagnosticDetail(page, operator);
+  assert.match(html, /2 \/ 3 in use · 1 blocked/);
+  assert.match(html, /confirm physical quiescence/);
+  assert.doesNotMatch(html, /#\/resources/);
+});

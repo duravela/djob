@@ -468,3 +468,38 @@ func TestRemoteEvaluationDisconnectDoesNotFailPureRun(t *testing.T) {
 	runRemoteWorker(t, s, c, "alpha", handlers.Builtins())
 	remoteState(t, s, "alpha", "interrupted", db.JobSucceeded)
 }
+
+func TestRemoteWorkersRetainIndependentPoolSlotsThroughMaintenance(t *testing.T) {
+	s, c := workerAPI(t, func(cfg *Config) {
+		cfg.JobWorker.LeaseDuration = 10 * time.Second
+		cfg.JobWorker.SafetyMargin = 2 * time.Second
+		cfg.JobWorker.RenewInterval = 500 * time.Millisecond
+		cfg.JobWorker.CommitTimeout = time.Second
+		cfg.RemoteWorkers.IdleTimeout = 5 * time.Second
+	})
+	remotePrepare(t, s)
+	remoteSeed(t, s, db.JobCommand{PutResource: &db.PutJobResource{ExpectedRevision: 1, Spec: db.ResourceSpec{ID: "bus", Duplex: "none", Capacity: 2}}})
+	devices := map[string]*remoteDevice{}
+	for _, tenant := range []string{"alpha", "beta"} {
+		device := &remoteDevice{}
+		devices[tenant] = device
+		runRemoteWorker(t, s, c, tenant, remoteRegistry(device))
+		remoteLaunch(t, s, tenant, "sequence", "same")
+		remoteState(t, s, tenant, "same", db.JobWaiting)
+	}
+	remoteSeed(t, s, db.JobCommand{SetMaintenance: &db.SetResourceMaintenance{ResourceID: "bus", ExpectedRevision: 2, Hold: true, Actor: "operator", Reason: "planned service"}})
+	// First owner acts again after a later claimant raised the epoch.
+	// Releasing it must leave the second worker's authority intact.
+	for i, tenant := range []string{"alpha", "beta"} {
+		remoteSeed(t, s, db.JobCommand{Signal: &db.SignalJob{TenantID: tenant, RunID: "same", EventID: "next", Key: "continue"}})
+		done := remoteState(t, s, tenant, "same", db.JobSucceeded)
+		require.Equal(t, []byte("2"), done.Result)
+		require.EqualValues(t, 2, devices[tenant].calls.Load())
+		r, err := s.application.Store.GetJobResource("bus")
+		require.NoError(t, err)
+		require.NotNil(t, r.Maintenance)
+		require.EqualValues(t, 2, r.Epoch)
+		require.Len(t, r.Allocations, 1-i)
+		require.False(t, r.CanClaim())
+	}
+}

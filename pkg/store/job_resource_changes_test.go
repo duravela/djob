@@ -64,3 +64,15 @@ func TestCommittedReleaseWakesDispatchers(t *testing.T) {
 		t.Fatal("restored grant failed to wake dispatcher")
 	}
 }
+
+func TestResourcePoolWakeAfterPartialRecoveryOrReopen(t *testing.T) {
+	r := &db.JobResource{Spec: db.ResourceSpec{ID: "pool", Capacity: 2, Duplex: "none"}, State: db.ResourceOwned, Epoch: 2, Maintenance: &db.ResourceMaintenance{Actor: "operator"}}
+	hint := func() bool { return releasedJobResource([]db.StateResult{{Job: &db.JobResult{Resource: r.Receipt()}}}) }
+	require.False(t, hint(), "hold must not announce availability")
+	r.Maintenance = nil
+	require.True(t, hint(), "reopen with another owner")
+	r.State = db.ResourceBlocked
+	require.True(t, hint(), "one block remains after a partial resolution")
+	r.Spec.Capacity = 1
+	require.False(t, hint(), "a blocked exclusive resource cannot admit another owner")
+}

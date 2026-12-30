@@ -81,6 +81,12 @@ The [integration test](pkg/server/job_conversation_test.go) uses the authenticat
 go test -race -count=1 -v ./pkg/server ./pkg/jobs -run '^TestConversation'
 ```
 
+## Share capacity and drain a service
+
+Two gateways can each require exclusive access while sharing an upstream service with two sessions. Give each binding its own gateway and the same [two-slot pool](pkg/server/RESOURCE_CAPACITY.md). The engine claims the complete set atomically. An uncertain session keeps its unit until an operator verifies that the session stopped.
+
+Place a maintenance hold to stop new claims and let current owners drain. Reopening leaves every outstanding block in place. The [cluster test](test/integration/cli/resource_capacity_test.go) exercises this sequence through leader failure and restart.
+
 ## Leave a job running and come back to it
 
 A [persistent handle](sdk/go/conversation/README.md#reconnect-to-any-provisioned-job) identifies a run by tenant and ID. A caller can disconnect, inspect action and event history, request a pause, or wait for the final outcome from another process. A worker can also suspend a parent until another job finishes. The caller decides what to do next. Only a committed authorization lets a driver perform an action.
@@ -95,7 +101,7 @@ The [three-controller test](pkg/server/job_offline_test.go) disconnects the call
 
 Use [AwaitResult](sdk/go/conversation/README.md#large-terminal-results) for large terminal payloads. The SDK exposes temporary [retry hints](sdk/go/conversation/README.md#handling-http-429) without retrying mutations. The dispatcher skips occupied devices and the engine [records why a grant expired](sdk/go/conversation/LIFECYCLES.md#expiry-diagnostics). Full receipts remain available after primary cleanup unless an operator explicitly compacts them or enables [automatic receipt retention](pkg/scheduler/RECEIPT_RETENTION.md).
 
-**Upgrade all controllers before resuming job traffic.** Run mutations, scheduled launches, worker transitions and purges can activate Raft command version 31 and database format 24. Even a rejected v31 command can activate the format. Upgrade independent workers as well to enforce operation deadlines through driver setup. Ungoverned runs remain outside lifecycle accounting until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
+**Upgrade all controllers before resuming job traffic.** Run commands can activate database format 24 (v31). A capacity request above one or a maintenance command can activate format 25 (v32), even on rejection. Upgrade independent workers to enforce operation deadlines through driver setup. Ungoverned runs remain outside lifecycle accounting until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
 
 ## What survives a failure
 

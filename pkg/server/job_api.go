@@ -222,7 +222,7 @@ func (s *jobsServer) commitJobMutation(ctx context.Context, meta *jp.Command, re
 		return nil, err
 	}
 	ack := &jp.MutationResponse{RequestId: meta.RequestId, Reference: ref}
-	if !jobAcknowledgement(ack, result) {
+	if !jobAcknowledgement(ack, result, job) {
 		return nil, status.Error(codes.Internal, "job receipt has an unexpected record")
 	}
 	return ack, nil
@@ -440,6 +440,12 @@ func (s *jobsServer) List(ctx context.Context, q *jp.ListRequest) (*jp.ListRespo
 		return nil, apiError(err)
 	}
 	out := &jp.ListResponse{}
+	maxBytes := maxJobReplyBytes
+	if q.Kind == jp.Kind_RESOURCE {
+		// Owner identifiers can expand sixfold under JSON escaping. Keep
+		// room for field names and cursors within the console's 8 MiB limit.
+		maxBytes = 1 << 20
+	}
 	budget := 1024
 	for _, entry := range page.Entries {
 		record := genericRecord(entry.Record, true)
@@ -453,7 +459,7 @@ func (s *jobsServer) List(ctx context.Context, q *jp.ListRequest) (*jp.ListRespo
 			return nil, status.Error(codes.Internal, "run does not match authorized release scope")
 		}
 		budget += proto.Size(record) + 8
-		if budget > maxJobReplyBytes {
+		if budget > maxBytes {
 			if len(out.Records) == 0 {
 				return nil, status.Error(codes.ResourceExhausted, "record exceeds list response budget")
 			}
@@ -511,7 +517,7 @@ func invalidJobMutation() error {
 	return status.Error(codes.InvalidArgument, "one complete job mutation operation is required")
 }
 
-func jobAcknowledgement(ack *jp.MutationResponse, r *db.JobResult) bool {
+func jobAcknowledgement(ack *jp.MutationResponse, r *db.JobResult, job *db.JobCommand) bool {
 	ref := ack.Reference
 	switch ref.Kind {
 	case jp.Kind_GROUP_RETIREMENT, jp.Kind_DEFINITION_RETIREMENT, jp.Kind_BINDING_RETIREMENT:
@@ -599,6 +605,26 @@ func jobAcknowledgement(ack *jp.MutationResponse, r *db.JobResult) bool {
 			return false
 		}
 		ack.Revision, ack.Epoch, ack.Status = r.Resource.Revision, r.Resource.Epoch, string(r.Resource.State)
+		held := r.Resource.Maintenance != nil
+		if held {
+			ack.Status = "held"
+		}
+		if m := job.SetMaintenance; m != nil {
+			if held != m.Hold || ack.Revision == 0 || ack.Revision != m.ExpectedRevision+1 {
+				return false
+			}
+			if !held {
+				ack.Status = "reopened"
+			}
+		}
+		if x := job.ResolveResource; x != nil && (r.Resource.Spec.Capacity > 1 || held) {
+			// A pool's high-water mark may belong to a different owner. The
+			// fingerprint binds the selected epoch, even on a receipt replay.
+			if x.Epoch == 0 || x.Epoch > r.Resource.Epoch {
+				return false
+			}
+			ack.Epoch, ack.Status = x.Epoch, "resolved"
+		}
 	case jp.Kind_GRANT:
 		if r.Grant == nil || r.Grant.TenantID != ref.TenantId || r.Grant.ResourceID != ref.Id {
 			return false

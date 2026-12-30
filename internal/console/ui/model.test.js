@@ -85,3 +85,20 @@ test('weighted release policies validate explicit basis points and reject ambigu
  for(const value of ['[]','null','{"v1":9999}','{"v1":0}','{"v1":10000.5}','{"":10000}']) assert.throws(()=>releaseWeights(value));
  assert.throws(()=>releaseWeights('{"v1":10000}','v2'));
 });
+
+test('resource limits and optimistic edits preserve the exact revision and exclusive profiles', () => {
+  const define = (extra, record = null) => buildMutation('resource', new Map(Object.entries({
+    id: 'target', capacity: '3', duplex: 'none', ...extra,
+  })), record, 'alpha');
+  const spec = {id: 'target', duplex: 'none', capacity: 3, channel_id: ''};
+  assert.deepEqual(define({}), {tenant_id: '', put_resource: {spec, expected_revision: '0'}});
+  const resource = {spec, revision: '9007199254740993'};
+  assert.deepEqual(define({capacity: '64'}, {resource}).put_resource, {spec: {...spec, capacity: 64}, expected_revision: resource.revision});
+  for (const capacity of ['0', '-1', '65', '2.5', '1e1', '']) assert.throws(() => define({capacity}));
+  for (const profile of [{duplex: 'half'}, {duplex: 'full'}, {channel_id: 'target'}]) {
+    assert.throws(() => define(profile), /capacity of 1/);
+    assert.equal(define({...profile, capacity: '1'}).put_resource.spec.capacity, 1);
+  }
+  assert.throws(() => define({}, {resource: {...resource, revision: 9007199254740992}}));
+  assert.throws(() => define({id: 'other'}, {resource}));
+});

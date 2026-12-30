@@ -181,8 +181,10 @@ func purgeableJob(tx *bbolt.Tx, run *JobRun) error {
 		if err != nil {
 			return err
 		}
-		if resource.TenantID == run.TenantID && resource.RunID == run.ID && (resource.State == ResourceOwned || resource.State == ResourceBlocked) {
-			return reject("job_protected", "run still has a held or blocked resource")
+		for _, slot := range resource.reservations() {
+			if slot.TenantID == run.TenantID && slot.RunID == run.ID {
+				return reject("job_protected", "run still has a held or blocked resource")
+			}
 		}
 	}
 	return nil

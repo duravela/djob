@@ -429,7 +429,11 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		r.Definition = &v
 	case c.PutResource != nil:
 		v := c.PutResource.Spec
-		if !validIdentity(v.ID) || v.Capacity != 1 || (v.Duplex != "none" && v.Duplex != "half" && v.Duplex != "full") || (v.ChannelID != "" && v.ChannelID != v.ID) {
+		pool := version >= JobCapacityCommandVersion && v.Capacity > 1
+		if pool && (v.Capacity > MaxJobResourceCapacity || v.Duplex != "none" || v.ChannelID != "") {
+			return reject("invalid", fmt.Sprintf("pools require capacity 2..%d, duplex none and no gateway", MaxJobResourceCapacity))
+		}
+		if !validIdentity(v.ID) || (!pool && v.Capacity != 1) || (v.Duplex != "none" && v.Duplex != "half" && v.Duplex != "full") || (v.ChannelID != "" && v.ChannelID != v.ID) {
 			return reject("invalid", "resource requires a canonical ID, duplex mode, and exclusive capacity 1; gateway links must use the channel ID")
 		}
 		resource := &JobResource{Spec: v, State: ResourceAvailable}
@@ -438,14 +442,14 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 			if err != nil {
 				return err
 			}
-			if resource.State != ResourceAvailable || resource.Spec.ChannelID != v.ChannelID {
+			if resource.State != ResourceAvailable || len(resource.Allocations) != 0 || resource.Spec.ChannelID != v.ChannelID {
 				return reject("resource_busy", "resource must be available and its gateway authority cannot be changed")
 			}
 		}
 		if resource.Revision != c.PutResource.ExpectedRevision || resource.Revision == math.MaxUint64 {
 			return reject("revision_conflict", "resource revision changed")
 		}
-		if command.At.Before(resource.LastTransition) {
+		if command.At.Before(resource.LastTransition) || command.At.Before(resource.MaintenanceChangedAt) {
 			return reject("stale_time", "resource configuration predates its last transition")
 		}
 		if v.ChannelID != "" {
@@ -456,6 +460,8 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		resource.Spec, resource.Revision, resource.LastTransition = v, resource.Revision+1, command.At
 		s.put(jobResourcesBucket, v.ID, resource)
 		r.Resource = resource
+	case c.SetMaintenance != nil:
+		err = setResourceMaintenance(tx, &s, command, *c.SetMaintenance, r)
 	case c.Grant != nil:
 		v := c.Grant.Grant
 		if _, err := requireJobTenant(tx, v.TenantID); err != nil {

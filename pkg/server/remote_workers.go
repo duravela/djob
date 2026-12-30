@@ -773,7 +773,10 @@ func (d *workerDriver) Execute(ctx context.Context, action djob.Action) djob.Eff
 	var gateways []wire.Gateway
 	for _, id := range run.Resources {
 		r, err := d.session.hub.backend.GetJobResource(id)
-		if err != nil || r.State != db.ResourceOwned || r.TenantID != run.TenantID || r.RunID != run.ID || r.AttemptID != run.AttemptID || r.OwnerID != run.OwnerID {
+		if err != nil || r == nil || r.Spec.ID != id {
+			return unknown()
+		}
+		if a := r.AllocationFor(run); a == nil || a.State != db.ResourceOwned {
 			return unknown()
 		}
 		if r.Spec.ChannelID == "" {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/duravela/djob/pkg/db"
 	jp "github.com/duravela/djob/pkg/proto/jobs/v1"
 )
 
@@ -41,6 +42,24 @@ func validateRecoveryPreparation(q *jp.MutationRequest, identity Identity) (int,
 			return http.StatusBadRequest, "provide the run, tenant, exact checkpoint, terminal outcome and a reason within 4096 UTF-8 bytes"
 		}
 	}
+	if put := q.GetPutResource(); put != nil {
+		if identity.Role != "operator" || identity.TenantID != "" {
+			return http.StatusForbidden, "resource configuration requires a platform operator"
+		}
+		spec := put.GetSpec()
+		if q.TenantId != "" || !validID(spec.GetId()) || spec.Capacity == 0 || spec.Capacity > db.MaxJobResourceCapacity ||
+			(spec.Capacity > 1 && (spec.Duplex != "none" || spec.ChannelId != "")) {
+			return http.StatusBadRequest, "provide a global resource and valid capacity; duplex and channel-linked resources require capacity one"
+		}
+	}
+	if m := q.GetSetMaintenance(); m != nil {
+		if identity.Role != "operator" || identity.TenantID != "" {
+			return http.StatusForbidden, "resource maintenance requires a platform operator"
+		}
+		if q.TenantId != "" || !validID(m.ResourceId) || m.ExpectedRevision == 0 || m.ExpectedRevision == math.MaxUint64 || m.Hold == nil || !validReason(m.Reason) {
+			return http.StatusBadRequest, "provide a global resource, exact revision, explicit hold or reopen and a reason within 4096 UTF-8 bytes"
+		}
+	}
 	if resource := q.GetResolveResource(); resource != nil {
 		if identity.Role != "operator" || identity.TenantID != "" {
 			return http.StatusForbidden, "resource recovery requires a platform operator"
@@ -60,8 +79,16 @@ func recoveryAcknowledgementMatches(q *jp.MutationRequest, ack *jp.MutationRespo
 	if run := q.GetResolveRun(); run != nil {
 		return ack.Reference != nil && ack.Reference.Kind == jp.Kind_RUN && ack.Reference.TenantId == q.TenantId && ack.Reference.Id == run.RunId && run.ExpectedStep < math.MaxUint64 && ack.Step == run.ExpectedStep+1 && ack.Status == run.Status
 	}
+	if m := q.GetSetMaintenance(); m != nil {
+		want := "reopened"
+		if m.GetHold() {
+			want = "held"
+		}
+		return ack.Reference != nil && ack.Reference.Kind == jp.Kind_RESOURCE && ack.Reference.TenantId == "" && ack.Reference.Id == m.ResourceId &&
+			m.Hold != nil && m.ExpectedRevision > 0 && m.ExpectedRevision < math.MaxUint64 && ack.Revision == m.ExpectedRevision+1 && ack.Status == want
+	}
 	if resource := q.GetResolveResource(); resource != nil {
-		return ack.Reference != nil && ack.Reference.Kind == jp.Kind_RESOURCE && ack.Reference.TenantId == "" && ack.Reference.Id == resource.ResourceId && ack.Epoch == resource.ExpectedEpoch && ack.Status == "available"
+		return ack.Reference != nil && ack.Reference.Kind == jp.Kind_RESOURCE && ack.Reference.TenantId == "" && ack.Reference.Id == resource.ResourceId && ack.Epoch == resource.ExpectedEpoch && (ack.Status == "available" || ack.Status == "resolved")
 	}
 	return true
 }

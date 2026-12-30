@@ -75,7 +75,11 @@ export function buildMutation(kind, fields, record, tenant) {
   else if (kind === 'tenant') q.put_tenant = {expected_revision: revision, max_running: integer(f('max_running'))}, q.tenant_id = f('id');
   else if (kind === 'resource') {
     q.tenant_id = '';
-    q.put_resource = {expected_revision: revision, spec: {id: f('id'), duplex: f('duplex'), capacity: 1, channel_id: f('channel_id')}};
+    const capacity = Number(integer(f('capacity'), true));
+    if (capacity > 64) throw new Error('Choose a capacity from 1 to 64.');
+    if (capacity !== 1 && (f('duplex') !== 'none' || f('channel_id'))) throw new Error('Duplex and gateway resources require a capacity of 1.');
+    if (record && (typeof record.resource?.revision !== 'string' || record.resource?.spec?.id !== f('id'))) throw new Error('Reload the resource to obtain its exact revision.');
+    q.put_resource = {expected_revision: integer(revision, Boolean(record)), spec: {id: f('id'), duplex: f('duplex'), capacity, channel_id: f('channel_id')}};
   } else if (kind === 'grant') q.put_grant = {expected_revision: revision, resource_id: f('id'), allowed: fields.get('allowed') === 'on'};
   else if (kind === 'launch') q.launch = {definition_id: f('definition_id'), definition_revision: integer(f('definition_revision'), true), run_id: f('run_id')};
   else if (kind === 'cancel') q.cancel = {run_id: f('run_id'), reason: f('reason')};

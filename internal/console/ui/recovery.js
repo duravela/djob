@@ -13,8 +13,50 @@ function runSnapshot(record) {
 }
 function resourceSnapshot(record) {
   const reference = record?.reference, resource = record?.resource;
-  if (reference?.kind !== 'RESOURCE' || reference.tenant_id || !reference.id || resource?.spec?.id !== reference.id || resource.state !== 'blocked') throw new Error('Open a blocked resource before confirming quiescence.');
-  return {reference, resource, epoch: checkpoint(resource.epoch, true)};
+  if (reference?.kind !== 'RESOURCE' || reference.tenant_id || !reference.id || resource?.spec?.id !== reference.id) throw new Error('Open the exact global resource.');
+  return {reference, resource};
+}
+
+// Older controllers return the exclusive owner directly on the resource.
+// The epoch on a pool is a high-water mark, never a recovery target.
+export function resourceAllocations(resource) {
+  if (Array.isArray(resource.allocations)) return resource.allocations;
+  return (resource.spec?.capacity ?? 1) === 1 && ['owned', 'blocked'].includes(resource.state) ? [resource] : [];
+}
+export function blockedAllocation(record, selectedEpoch) {
+  const {resource} = resourceSnapshot(record);
+  const epoch = checkpoint(selectedEpoch ?? ((resource.spec.capacity ?? 1) === 1 ? resource.epoch : undefined), true);
+  const matches = resourceAllocations(resource).filter(a => a.epoch === epoch);
+  if (matches.length !== 1 || matches[0].state !== 'blocked' || BigInt(epoch) > BigInt(checkpoint(resource.epoch, true))) {
+    throw new Error('Select one blocked allocation to confirm quiescence.');
+  }
+  return matches[0];
+}
+function maintenanceSnapshot(record) {
+  const {reference, resource} = resourceSnapshot(record);
+  const expected_revision = checkpoint(resource.revision, true);
+  if (expected_revision === '18446744073709551615') throw new Error('The resource revision cannot advance.');
+  return {resource_id: reference.id, expected_revision, hold: !resource.maintenance};
+}
+export function canSetMaintenance(identity, record) {
+  try { maintenanceSnapshot(record); return identity?.role === 'operator' && !identity.tenant_id; }
+  catch { return false; }
+}
+export function buildMaintenanceMutation(fields, record) {
+  const reason = String(fields.get('reason') ?? '').trim();
+  if (!reason || new TextEncoder().encode(reason).length > 4096) throw new Error('Provide a maintenance reason within 4096 UTF-8 bytes.');
+  return {set_maintenance: {...maintenanceSnapshot(record), reason}};
+}
+export function checkResourceAudit(pending, audit) {
+  const {set_maintenance: change, resolve_resource: resolution} = pending.request;
+  const operation = change || resolution;
+  if (!operation) return;
+  if (!audit?.actor || audit.request_id !== pending.request_id || audit.resource_id !== operation.resource_id ||
+      audit.reason !== operation.reason || (change
+        ? audit.maintenance_operation !== (change.hold ? 'hold' : 'reopen') || audit.resource_revision !== (BigInt(checkpoint(change.expected_revision, true)) + 1n).toString()
+        : !audit.quiescent || audit.epoch !== resolution.expected_epoch)) {
+    throw new Error('Resource audit does not match the reviewed request.');
+  }
 }
 export function canResolveRun(identity, record) {
   try {
@@ -22,12 +64,12 @@ export function canResolveRun(identity, record) {
     return identity?.role === 'operator' && (!identity.tenant_id || identity.tenant_id === reference.tenant_id);
   } catch { return false; }
 }
-export function canResolveResource(identity, record) {
-  try { resourceSnapshot(record); return identity?.role === 'operator' && !identity.tenant_id; }
+export function canResolveResource(identity, record, selectedEpoch) {
+  try { blockedAllocation(record, selectedEpoch); return identity?.role === 'operator' && !identity.tenant_id; }
   catch { return false; }
 }
 
-export function buildRecoveryMutation(kind, fields, record) {
+export function buildRecoveryMutation(kind, fields, record, selectedEpoch) {
   const reason = String(fields.get('reason') ?? '').trim();
   if (!reason || new TextEncoder().encode(reason).length > 4096) throw new Error('Provide the evidence and reason within 4096 UTF-8 bytes.');
   if (fields.get('attested') !== 'on') throw new Error('Confirm the independent verification before preparing this recovery.');
@@ -38,8 +80,8 @@ export function buildRecoveryMutation(kind, fields, record) {
     return {tenant_id: reference.tenant_id, resolve_run: {run_id: reference.id, expected_step: step, status, reason, result: encodeBytes(String(fields.get('payload') ?? ''), String(fields.get('encoding') ?? 'text'))}};
   }
   if (kind === 'resolve_resource') {
-    const {reference, epoch} = resourceSnapshot(record);
-    return {resolve_resource: {resource_id: reference.id, expected_epoch: epoch, quiescent: true, reason}};
+    const {epoch} = blockedAllocation(record, selectedEpoch);
+    return {resolve_resource: {resource_id: record.reference.id, expected_epoch: epoch, quiescent: true, reason}};
   }
   throw new Error('Unsupported recovery action.');
 }
