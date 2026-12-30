@@ -26,6 +26,9 @@ type OperationInput struct {
 	// ReleaseOnWait permits a fresh driver and new resource claim after each
 	// wait. Use only when the remote operation needs no continuing exclusion.
 	ReleaseOnWait bool `json:"release_on_wait,omitempty"`
+	// ReserveOnWait closes the driver and returns the worker while keeping
+	// the operation's logical pool allocations. It excludes ReleaseOnWait.
+	ReserveOnWait bool `json:"reserve_on_wait,omitempty"`
 }
 
 // OperationRef is the complete input for poll, reconcile and cancel. A submit
@@ -79,8 +82,11 @@ func operationConfig(run djob.JobRun) (OperationInput, time.Time, error) {
 	ok := decodeConversation(run.Definition.Input, map[string]any{
 		"payload": &cfg.Payload, "timeout_ns": &cfg.Timeout, "poll_interval_ns": &cfg.PollInterval,
 		"allow_cancel_signal": &cfg.AllowCancelSignal, "cancel_on_timeout": &cfg.CancelOnTimeout,
-		"release_on_wait": &cfg.ReleaseOnWait,
+		"release_on_wait": &cfg.ReleaseOnWait, "reserve_on_wait": &cfg.ReserveOnWait,
 	})
+	if cfg.ReleaseOnWait && cfg.ReserveOnWait {
+		return OperationInput{}, time.Time{}, fmt.Errorf("operation cannot both release and reserve on wait")
+	}
 	if !ok || cfg.Timeout <= 0 || cfg.PollInterval < 0 || run.Binding == nil || run.CreatedAt.IsZero() {
 		return OperationInput{}, time.Time{}, fmt.Errorf("operation requires a binding, positive timeout_ns and nonnegative poll_interval_ns")
 	}
@@ -252,6 +258,8 @@ func (s OperationState) observe(v djob.View, cfg OperationInput) djob.Decision {
 	kind := djob.JobWait
 	if cfg.ReleaseOnWait {
 		kind = djob.JobWaitRelease
+	} else if cfg.ReserveOnWait {
+		kind = djob.JobWaitReserve
 	}
 	return s.decision("wait", djob.Decision{Kind: kind, WaitKey: OperationKey(s.ID), WakeAt: wakeAt})
 }

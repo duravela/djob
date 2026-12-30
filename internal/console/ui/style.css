@@ -93,7 +93,7 @@ td { overflow-wrap: anywhere; max-width: 360px; }
 .status.running, .status.active, .status.ready { background: #edf2fd; color: #17469e; }
 .status.succeeded, .status.available { background: #e9f4ee; color: #236240; }
 .status.unknown, .status.blocked, .status.failed { background: #fbeceb; color: #a02520; }
-.status.waiting, .status.paused, .status.owned { background: #fff3dc; color: #77530b; }
+.status.waiting, .status.paused, .status.owned, .status.reserved { background: #fff3dc; color: #77530b; }
 .status.connected { background: #e9f4ee; color: #236240; }
 .status.stale, .status.unavailable { background: #fff3dc; color: #77530b; }
 .worker-table { min-width: 900px; }

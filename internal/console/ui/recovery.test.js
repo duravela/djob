@@ -148,3 +148,19 @@ test('rate audits verify each reviewed lane, the revision and the explicit clear
   assert.throws(() => checkResourceAudit(clear, set));
   assert.throws(() => checkResourceAudit(clear, {...set, rate_operation: 'clear'}));
 });
+
+test('worker-free reservations remain in use and never enable quiescence recovery', () => {
+  const reservation = {epoch: pool.resource.epoch, state: 'reserved', owner_tenant_id: 'alpha', run_id: 'export', attempt_id: 'last'};
+  const singleton = {...resource.resource, ...reservation};
+  const mixed = {...pool, resource: {...pool.resource, allocations: [...pool.resource.allocations, reservation]}};
+  for (const allocations of [undefined, [], [reservation]]) {
+    const record = {...resource, resource: {...singleton, allocations}};
+    assert.equal(resourceAllocations(record.resource).length, 1);
+    assert.equal(canResolveResource(platform, record), false);
+    assert.throws(() => buildRecoveryMutation('resolve_resource', fields(), record, reservation.epoch));
+  }
+  assert.equal(resourceAllocations(mixed.resource).length, 4);
+  assert.equal(canResolveResource(platform, mixed, reservation.epoch), false);
+  assert.throws(() => buildRecoveryMutation('resolve_resource', fields(), mixed, reservation.epoch));
+  assert.equal(canResolveResource(platform, mixed, pool.resource.allocations[0].epoch), true);
+});

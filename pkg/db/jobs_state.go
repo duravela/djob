@@ -9,6 +9,7 @@ import (
 	"time"
 
 	djob "github.com/duravela/djob/sdk/go"
+	"github.com/duravela/djob/sdk/go/handlers"
 	"go.etcd.io/bbolt"
 )
 
@@ -379,6 +380,7 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		r.Binding = &v
 	case c.PutDefinition != nil:
 		v := c.PutDefinition.Definition
+		v.ReservationProfile = version >= JobReservationCommandVersion && handlers.HasReservationOption(v)
 		if err := checkWorkerRouting(tx, v.TenantID, v); err != nil {
 			return err
 		}
@@ -396,6 +398,14 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 		}
 		if v.Runtime != "" && !validIdentity(v.Runtime) {
 			return reject("invalid", "runtime must be a valid identity")
+		}
+		if v.ReservationProfile {
+			if v.BindingID == "" {
+				return reject("invalid", "operation requires a driver binding")
+			}
+			if _, err := handlers.OperationDeadline(JobRun{Definition: v, Binding: &JobBinding{}, CreatedAt: command.At}); err != nil {
+				return reject("invalid", err.Error())
+			}
 		}
 		if err := validateResourceIDs(v.Resources); err != nil {
 			return err
@@ -519,6 +529,11 @@ func transitionJob(tx *bbolt.Tx, command StateCommand, result *StateResult, vers
 	if err := guardLifecycle(command, r, len(s) == 0); err != nil {
 		return err
 	}
+	if run := r.Run; run != nil && run.Reservation != nil && run.Status.Terminal() {
+		if err := blockDetachedReservation(tx, &s, run, lifecycleTime(command)); err != nil {
+			return err
+		}
+	}
 	if err := settleJobDependencies(tx, &s); err != nil {
 		return err
 	}
@@ -563,7 +578,7 @@ func launchWithControl(tx *bbolt.Tx, s *jobChanges, at time.Time, c LaunchJob, c
 	if tx.Bucket(jobRunsBucket).Get([]byte(key)) != nil {
 		return reject("already_exists", "run already exists in this tenant")
 	}
-	template, err := resolveJobTemplate(tx, c.TenantID, c.DefinitionID, c.DefinitionRevision)
+	template, err := resolveJobTemplate(tx, c.TenantID, c.DefinitionID, c.DefinitionRevision, at)
 	if err != nil {
 		return err
 	}
@@ -578,7 +593,7 @@ func launchWithControl(tx *bbolt.Tx, s *jobChanges, at time.Time, c LaunchJob, c
 	return nil
 }
 
-func resolveJobTemplate(tx *bbolt.Tx, tenant, definitionID string, revision uint64) (*JobTemplate, error) {
+func resolveJobTemplate(tx *bbolt.Tx, tenant, definitionID string, revision uint64, at time.Time) (*JobTemplate, error) {
 	d, err := readRecord[JobDefinition](tx, jobDefinitionsBucket, jobKey(tenant, definitionID))
 	if err != nil {
 		return nil, err
@@ -617,7 +632,7 @@ func resolveJobTemplate(tx *bbolt.Tx, tenant, definitionID string, revision uint
 	if err := validateResourceIDs(run.Resources); err != nil {
 		return nil, err
 	}
-	if err := checkJobGrants(tx, tenant, run.Resources); err != nil {
+	if err := run.checkResources(tx, tenant, at); err != nil {
 		return nil, err
 	}
 	return run, nil

@@ -344,3 +344,44 @@ test('platform reviews, inspects and clears independent rate limits on a real re
   await expect(dialog).toContainText('Claim rateOff');
   await expect(dialog).toContainText('Action rateOff');
 });
+
+test('worker-free reservations retain capacity without exposing recovery or resize', async ({page}) => {
+  // The bundled HTTP driver intentionally refuses resource-backed effects.
+  // Model the resource snapshots returned for a reservation-capable driver.
+  const slot = {state: 'reserved', epoch: '9007199254740993', owner_tenant_id: 'alpha', run_id: 'report', attempt_id: 'submitted'};
+  const record = (id, capacity, allocation) => ({reference: {kind: 'RESOURCE', id},
+    resource: {spec: {id, duplex: 'none', capacity}, revision: '2', ...allocation}});
+  const records = [
+    record('single', 1, slot),
+    record('pool', 3, {state: 'owned', epoch: '9007199254740994', allocations: [slot,
+      {state: 'blocked', epoch: '9007199254740994', owner_tenant_id: 'beta', run_id: 'blocked-run'}]}),
+  ];
+  await page.route('**/api/console/v1/query/list', async route => {
+    if (route.request().postDataJSON().kind !== 'RESOURCE') return route.continue();
+    await route.fulfill({json: {records}});
+  });
+  await page.route('**/api/console/v1/query/get', async route => {
+    const {reference} = route.request().postDataJSON();
+    if (reference.kind !== 'RESOURCE') return route.continue();
+    await route.fulfill({json: records.find(r => r.reference.id === reference.id)});
+  });
+  await page.goto('/#/resources?tenant=alpha');
+  await page.getByLabel('API credential', {exact: true}).fill(process.env.DJOB_CONSOLE_PLATFORM_TOKEN);
+  await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+  const dialog = page.getByRole('dialog');
+  for (const [id, usage, blocked] of [['single', '1 / 1 · 1 reserved', 0], ['pool', '2 / 3 · 1 reserved', 1]]) {
+    const link = page.getByRole('link', {name: id, exact: true});
+    await expect(page.getByRole('row').filter({has: link})).toContainText(usage);
+    await link.click();
+    await expect(dialog).toContainText(usage + ' · ' + blocked + ' blocked');
+    const row = dialog.getByRole('row').filter({hasText: slot.epoch});
+    await expect(row.getByRole('link', {name: slot.run_id})).toBeVisible();
+    await expect(row).toContainText('Last attempt submitted');
+    await expect(row).toContainText('No worker lease');
+    await expect(row.getByRole('button')).toHaveCount(0);
+    await expect(dialog.getByRole('button', {name: 'Edit', exact: true})).toHaveCount(0);
+    await expect(dialog.getByRole('button', {name: /Confirm quiescence/})).toHaveCount(blocked);
+    await page.keyboard.press('Escape');
+    await expect(dialog).not.toBeVisible();
+  }
+});

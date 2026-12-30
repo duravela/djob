@@ -39,7 +39,7 @@ const json = value => JSON.stringify(value, null, 2);
 const button = (action, label, attributes = '', primary = false) => `<button type="button" data-action="${action}" ${attributes} class="${primary ? 'primary' : ''}">${e(label)}</button>`;
 const code = value => `<code>${e(value || 'None')}</code>`;
 const status = value => {
-  const known = ['ready', 'running', 'waiting', 'succeeded', 'failed', 'cancelled', 'unknown', 'available', 'owned', 'blocked', 'paused', 'completed', 'active', 'connected', 'registered', 'draining', 'relocating', 'stale', 'unavailable', 'stopped'];
+  const known = ['ready', 'running', 'waiting', 'succeeded', 'failed', 'cancelled', 'unknown', 'available', 'owned', 'reserved', 'blocked', 'paused', 'completed', 'active', 'connected', 'registered', 'draining', 'relocating', 'stale', 'unavailable', 'stopped'];
   return `<span class="status ${known.includes(value) ? value : ''}">${e(value || 'None')}</span>`;
 };
 function routeHref(page, tenant = state.tenant, id = '') {
@@ -317,7 +317,7 @@ function renderTable() {
       const allocations = resourceAllocations(v);
       const state = v.maintenance ? 'Maintenance hold' : allocations.length > 0 && allocations.length < v.spec.capacity ? 'Partially used' : v.state;
       const limits = [v.rate?.claim_burst && 'Claims', v.rate?.action_burst && 'Actions'].filter(Boolean).join(' · ');
-      cells = [status(state), e(v.spec.duplex), allocations.length + ' / ' + e(v.spec.capacity), allocations.filter(a => a.state === 'blocked').length, limits || 'Off'];
+      cells = [status(state), e(v.spec.duplex), allocationUsage(v, allocations), allocations.filter(a => a.state === 'blocked').length, limits || 'Off'];
     }
     if (state.page === 'tenants') cells = [e(v.max_running), e(v.revision), button('open-tenant', 'Open workspace', `data-id="${e(r.reference.tenant_id)}"`)];
     if (state.page === 'deployments') cells = [code(v.worker_id), e(v.state === 'retired' ? 'Retired' : v.spec.replicas), code(v.spec.image), e(v.revision)];
@@ -587,6 +587,11 @@ function purgeEditor(record) {
  state.editor={kind:'purge',record,tenant:state.tenant};
  openModal('Delete retained run history','<p>This permanently removes retained run payloads and history in bounded batches. The run ID, deletion audit and recovery attestations remain. Backups, WAL and old snapshots can retain payload copies.</p><form id="mutation-form">'+field('run_id','Run ID',record.reference.id,{readonly:true})+field('expected_step','Expected checkpoint',(record.run||record.deletion).step||'0',{readonly:true})+'<div class="field"><label for="f-reason">Evidence and reason</label><textarea name="reason" id="f-reason" required maxlength="4096"></textarea></div><label class="checkbox"><input name="attested" type="checkbox" required>I understand that retained run history will be permanently removed.</label><div class="dialog-actions">'+button('close','Cancel')+'<button type="submit" class="primary">Review request</button></div></form>');
 }
+function allocationUsage(resource, allocations) {
+  const reserved = allocations.filter(a => a.state === 'reserved').length;
+  return allocations.length + ' / ' + e(resource.spec.capacity ?? 1) + (reserved ? ' · ' + reserved + ' reserved' : '');
+}
+
 function resourceDetails(record) {
   const resource = record.resource, maintenance = resource.maintenance;
   const allocations = resourceAllocations(resource);
@@ -597,7 +602,7 @@ function resourceDetails(record) {
     return burst ? e(`1 per ${durationSeconds(interval)} s · burst ${burst}`) : 'Off';
   };
   let content = keyValues([
-    ['In use / capacity', `${allocations.length} / ${e(resource.spec.capacity)} · ${blocked} blocked`],
+    ['In use / capacity', `${allocationUsage(resource, allocations)} · ${blocked} blocked`],
     ['Maintenance', maintenance ? 'New claims on hold' : 'Off'],
     ['Revision', e(resource.revision)], ['Latest epoch', e(resource.epoch || '0')],
     ['Duplex', e(resource.spec.duplex)], ['Gateway', code(resource.spec.channel_id)],
@@ -613,15 +618,17 @@ function resourceDetails(record) {
       + keyValues([['Held by', code(maintenance.actor)], ['Held since', e(displayTime(maintenance.at))], ['Reason', e(maintenance.reason)]]);
   } else if (resource.maintenance_changed_at) content += '<p class="hint">Reopened ' + e(displayTime(resource.maintenance_changed_at)) + '</p>';
   if (!allocations.length) return content + '<p>No outstanding allocations.</p>';
+  if (allocations.some(a => a.state === 'reserved')) content += '<p class="notice">Each reserved unit stays assigned to its run during the external operation. It uses capacity without a worker or a worker lease.</p>';
   if (blocked) content += '<p class="warning">Each blocked allocation consumes one unit until a platform operator confirms physical quiescence for that epoch.</p>';
   const rows = allocations.map(a => {
+    const reserved = a.state === 'reserved';
     const run = recordLink({kind: 'RUN', tenant_id: a.owner_tenant_id, id: a.run_id}, a.run_id);
     const resolve = canResolveResource(state.session.identity, record, a.epoch)
       ? button('resolve-resource', resource.spec.capacity > 1 ? 'Confirm quiescence for epoch ' + a.epoch : 'Confirm quiescence', `data-epoch="${e(a.epoch)}"`) : '';
     return `<tr><th scope="row">${code(a.epoch)}</th><td>${status(a.state)}</td>
       <td>${code(a.owner_tenant_id)}<br>${run || code(a.run_id)}</td>
-      <td>${code(a.owner_id)}<br>${code(a.attempt_id)}</td>
-      <td>${a.state === 'blocked' ? resolve || 'Blocked' : e(displayTime(a.lease_until))}</td></tr>`;
+      <td>${reserved ? 'No worker<br>Last attempt ' : code(a.owner_id) + '<br>'}${code(a.attempt_id)}</td>
+      <td>${reserved ? 'No worker lease' : a.state === 'blocked' ? resolve || 'Blocked' : e(displayTime(a.lease_until))}</td></tr>`;
   }).join('');
   return content + `<div class="table-scroll"><table aria-label="Resource allocations">
     <thead><tr><th>Epoch</th><th>State</th><th>Tenant / run</th><th>Owner / attempt</th><th>Lease until / recovery</th></tr></thead>

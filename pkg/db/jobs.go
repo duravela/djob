@@ -14,14 +14,15 @@ import (
 // Public job values belong to the SDK. Aliases preserve existing engine APIs
 // and serialized field shapes; catalog records and durable commands stay here.
 type (
-	JobGroup      = djob.JobGroup
-	JobDefinition = djob.JobDefinition
-	JobBinding    = djob.JobBinding
-	JobStatus     = djob.JobStatus
-	EffectStatus  = djob.EffectStatus
-	JobAction     = djob.JobAction
-	JobRun        = djob.JobRun
-	JobEvent      = djob.JobEvent
+	JobGroup       = djob.JobGroup
+	JobDefinition  = djob.JobDefinition
+	JobBinding     = djob.JobBinding
+	JobStatus      = djob.JobStatus
+	EffectStatus   = djob.EffectStatus
+	JobAction      = djob.JobAction
+	JobRun         = djob.JobRun
+	JobReservation = djob.JobReservation
+	JobEvent       = djob.JobEvent
 )
 
 const (
@@ -51,6 +52,7 @@ type ResourceState string
 const (
 	ResourceAvailable ResourceState = "available"
 	ResourceOwned     ResourceState = "owned"
+	ResourceReserved  ResourceState = "reserved" // Logical allocation with no executing owner.
 	ResourceBlocked   ResourceState = "blocked"
 )
 
@@ -172,6 +174,7 @@ const (
 	JobDoAction    = djob.JobDoAction
 	JobCheckpoint  = djob.JobCheckpoint
 	JobWaitRelease = djob.JobWaitRelease
+	JobWaitReserve = djob.JobWaitReserve
 	JobWait        = djob.JobWait
 	JobComplete    = djob.JobComplete
 )
@@ -196,6 +199,8 @@ type AdvanceJob struct {
 	// Explicit v27 opt-in. An old arbitrary decision string must keep the
 	// same fingerprint and rejection when replayed from a v8 log.
 	ReleaseOnWait bool `json:",omitempty"`
+	// v34. Mutually exclusive with release. Keep resources across attempts.
+	ReserveOnWait bool `json:",omitempty"`
 }
 
 type CompleteJobAction struct {
@@ -458,6 +463,10 @@ func (r *JobResult) clone() *JobResult {
 	}
 	out.Run = jobCopy(r.Run)
 	if out.Run != nil {
+		out.Run.Reservation = jobCopy(r.Run.Reservation)
+		if out.Run.Reservation != nil {
+			out.Run.Reservation.Epochs = append([]uint64(nil), r.Run.Reservation.Epochs...)
+		}
 		out.Run.Lifecycle = jobCopy(r.Run.Lifecycle)
 		out.Run.Control = cloneControl(r.Run.Control)
 		out.Run.Dependency = r.Run.Dependency.Clone()

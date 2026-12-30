@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/duravela/djob/sdk/go/handlers"
 )
 
 type ChannelState string
@@ -522,6 +524,9 @@ func (c StateCommand) versionForEnvelope(envelope uint32) uint32 {
 	if j := c.Job; j != nil {
 		if j.SetRate != nil {
 			return JobRateCommandVersion
+		}
+		if j.Advance != nil && j.Advance.ReserveOnWait || envelope >= JobReservationCommandVersion && j.PutDefinition != nil && handlers.HasReservationOption(j.PutDefinition.Definition) {
+			return JobReservationCommandVersion
 		}
 		// Earlier writers could propose a capacity above one, but always
 		// rejected it. Replay that decision even on an upgraded database.

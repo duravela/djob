@@ -73,6 +73,7 @@ type JobDiagnosticResource struct {
 	State         ResourceState `json:"state"`
 	Granted       bool          `json:"granted"`
 	Held          bool          `json:"held"`
+	Reserved      bool          `json:"reserved,omitempty"`
 	GatewayBusy   bool          `json:"gateway_busy"`
 	OwnerTenantID string        `json:"owner_tenant_id,omitempty"`
 	OwnerRunID    string        `json:"owner_run_id,omitempty"`

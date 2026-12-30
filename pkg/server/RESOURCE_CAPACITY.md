@@ -37,8 +37,8 @@ peers when a new claim arrives. The supplied HTTP driver still requires a
 resource-free run. Use a resource-aware integration with a defined recovery
 contract for constrained services.
 
-Each allocation binds tenant, run, attempt and worker identity to an epoch
-and lease. Epochs increase on successful acquisition, survive resizing and
+Each worker-owned allocation binds tenant, run, attempt and worker identity
+to an epoch and lease. Epochs increase on new acquisition, survive resizing and
 never wrap. Renewal or release of one owner cannot change another owner's
 lease. A blocked unit remains charged to its governed tenant until recovery.
 Each resource stores at most 64 current allocations. Mutation receipts omit
@@ -72,10 +72,11 @@ Read the resource with `POST /api/jobs/v1/get`.
 {"reference": {"kind": "RESOURCE", "id": "exports"}}
 ```
 
-Inspect `resource.allocations` for the current owners and blocks, including
+Inspect `resource.allocations` for current owners, reservations and blocks, including
 the exact epoch for each. `resource.epoch` is the highest issued epoch.
-The summary state is `available` when empty, `owned` when any live owner
-exists and `blocked` when every remaining allocation is blocked. A blocked
+The summary state is `available` when empty, `owned` for a pool with live or
+reserved units or a worker-owned singleton, `reserved` for a detached
+singleton and `blocked` when every remaining allocation is blocked. A blocked
 pool can still have spare capacity. An empty resource can remain held.
 Exclusive resources retain their original flat owner fields. Resource
 lists have a 1 MiB protobuf page budget. Follow the continuation token
@@ -137,6 +138,15 @@ quiescent release wait explicitly gives up the entire set. Resumption then
 requires a new claim. If a provider's unfinished operation consumes the
 constrained capacity, keep `release_on_wait` false. Use release waits
 only when the released capacity is safe for another caller to consume.
+
+For [worker-independent reservations](../../sdk/go/handlers/OPERATIONS.md#worker-independent-reservations),
+count every detached unit in L. Each `reserved` allocation keeps its tenant,
+run, epoch and prior attempt ID with no owner or lease. It cannot be
+resized away or resolved manually. An eligible fresh attempt for the same
+run can drain it during maintenance without using another unit. The
+continuous hold clock and tenant resource charge remain active across
+waits, pauses and restarts. On uncertainty, the blocking and recovery
+rules below also apply to logical singletons in this mode.
 
 An expired owner or an unknown outcome keeps its pooled unit blocked,
 even if the local driver reported quiescence. Local cancellation after

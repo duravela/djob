@@ -95,16 +95,36 @@ func claimJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ClaimJob, r *JobR
 	if tx.Bucket(jobAttemptsBucket).Get([]byte(jobKey(c.TenantID, c.RunID, c.AttemptID))) != nil {
 		return reject("stale_attempt", "attempt identity has already been used")
 	}
-	if err := checkJobGrants(tx, c.TenantID, run.Resources); err != nil {
+	if err := checkRunResources(tx, run, run.Resources); err != nil {
 		return err
+	}
+	reserving := reservesPool(run)
+	if reserving && run.Lifecycle == nil {
+		return reject("invalid", "worker-free reservations require a governed job")
+	}
+	if run.Reservation != nil && (!reserving || len(run.Reservation.Epochs) != len(run.Resources)) {
+		return reject("stale_owner", "reservation does not match the run")
+	}
+	if reserving && run.Reservation == nil {
+		if run.ActionCount != 0 {
+			return reject("effect_uncertain", "cannot replace an operation's missing reservation")
+		}
+		run.Reservation = &JobReservation{Epochs: make([]uint64, len(run.Resources))}
 	}
 	if err := changeJobQuotas(tx, s, run, true); err != nil {
 		return err
 	}
-	for _, id := range run.Resources {
+	for pos, id := range run.Resources {
 		resource, err := readRecord[JobResource](tx, jobResourcesBucket, id)
 		if err != nil {
 			return err
+		}
+		if before.Reservation != nil {
+			if err := attachReservation(resource, run, c, at); err != nil {
+				return err
+			}
+			s.put(jobResourcesBucket, id, resource)
+			continue
 		}
 		if !resource.hasCapacity() {
 			return reject("resource_busy", "a required resource is owned or blocked")
@@ -138,6 +158,9 @@ func claimJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ClaimJob, r *JobR
 			return err
 		}
 		resource.Epoch++
+		if reserving {
+			run.Reservation.Epochs[pos] = resource.Epoch
+		}
 		resource.setReservations(append(resource.reservations(), JobResourceAllocation{
 			Epoch: resource.Epoch, State: ResourceOwned, TenantID: c.TenantID, RunID: c.RunID,
 			AttemptID: c.AttemptID, OwnerID: c.OwnerID, ChannelEpoch: resource.ChannelEpoch,
@@ -196,6 +219,9 @@ func ownedJobResource(tx *bbolt.Tx, run *JobRun, id string, at time.Time, expire
 	i := reservationIndex(slots, run)
 	if i < 0 || (slots[i].State != ResourceOwned && !(expired && slots[i].State == ResourceBlocked)) {
 		return nil, -1, reject("stale_owner", "resource allocation changed")
+	}
+	if run.Reservation != nil && (!logicalPool(resource) || slots[i].Epoch == 0 || reservationEpoch(run, id) != slots[i].Epoch) {
+		return nil, -1, reject("stale_owner", "reserved epoch changed")
 	}
 	if at.Before(slots[i].LastTransition) {
 		return nil, -1, reject("stale_time", "command predates a resource transition")
@@ -324,12 +350,22 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c AdvanceJob, r *
 	if c.ReleaseOnWait && c.Kind != JobWait {
 		return reject("invalid", "release applies only to wait decisions")
 	}
+	if c.ReserveOnWait && (c.Kind != JobWait || c.ReleaseOnWait || run.Reservation == nil) {
+		return reject("invalid", "reservation waits require the pinned reservation mode")
+	}
+	if c.ReserveOnWait && !c.Quiescent {
+		return reject("not_quiescent", "reservation waits require driver quiescence")
+	}
+	if run.Reservation != nil && (c.Kind == JobCheckpoint || c.Kind == JobWait && !c.ReserveOnWait) {
+		return reject("invalid", "cannot discard a reserved operation checkpoint")
+	}
 	if run.Status == JobPaused && !run.CancelRequested && !(c.Kind == JobComplete && c.Status == JobUnknown) {
 		return reject("pause_requested", "a parked attempt cannot advance")
 	}
-	if pausePending(run) && c.Kind != JobComplete && !c.ReleaseOnWait {
+	if pausePending(run) && c.Kind != JobComplete && !c.ReleaseOnWait && !c.ReserveOnWait {
 		return reject("pause_requested", "pause prevents further actions and checkpoints")
 	}
+	var signal *JobEvent
 	if dependencyPending(run) {
 		if err := consumeDependency(run, at, c); err != nil {
 			return err
@@ -343,11 +379,17 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c AdvanceJob, r *
 			return reject("event_conflict", "event does not match this wait or was consumed")
 		}
 		event.ConsumedAt = at
+		signal = event
 		s.put(jobEventsBucket, jobKey(run.TenantID, run.ID, event.ID), event)
 		s.del(jobEventKeysBucket, jobKey(run.TenantID, run.ID, event.Key, event.ID))
 	} else if (run.WaitKey != "" || !run.WakeAt.IsZero()) && !run.CancelRequested && !(c.Kind == JobComplete && c.Status != JobSucceeded) {
 		if run.WakeAt.IsZero() || at.Before(run.WakeAt) {
 			return reject("not_ready", "wait needs a matching event or due timer")
+		}
+	}
+	if run.Reservation != nil && c.Kind == JobDoAction {
+		if err := checkReservationAction(run, c, signal, lifecycleTime(cmd)); err != nil {
+			return err
 		}
 	}
 	run.State, run.PendingAction, run.WaitKey, run.WakeAt = bytes.Clone(c.State), nil, "", time.Time{}
@@ -384,7 +426,12 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c AdvanceJob, r *
 				return err
 			}
 		}
-		if len(run.Resources) == 0 || c.ReleaseOnWait {
+		if c.ReserveOnWait {
+			if err := detachReservation(tx, s, &before, run, at, c.WakeAt); err != nil {
+				return err
+			}
+		}
+		if len(run.Resources) == 0 || c.ReleaseOnWait || c.ReserveOnWait {
 			if err := endJobAttempt(tx, s, run, at, JobWaiting); err != nil {
 				return err
 			}
@@ -430,9 +477,14 @@ func advanceJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c AdvanceJob, r *
 		if !c.Quiescent {
 			run.Status = JobUnknown
 		}
+		if before.Reservation != nil && run.Status != JobUnknown && !reservationSettled(&before, c) &&
+			!(run.CancelRequested && run.Status == JobCancelled) {
+			return reject("effect_uncertain", "reservation release needs a confirmed operation outcome")
+		}
 		if err := releaseJobResources(tx, s, &before, at, c.Quiescent, false, run.Status); err != nil {
 			return err
 		}
+		run.Reservation = nil
 		if err := endJobAttempt(tx, s, run, at, run.Status); err != nil {
 			return err
 		}
@@ -462,6 +514,7 @@ func completeJobAction(tx *bbolt.Tx, s *jobChanges, at time.Time, c CompleteJobA
 	action := *run.PendingAction
 	action.Status, action.Result, action.Error, action.FinishedAt = c.Status, bytes.Clone(c.Result), c.Error, at
 	action.SessionLost = c.SessionLost
+	recordReservationSubmit(run, action)
 	run.PendingAction, run.LastTransition = &action, at
 	s.put(jobActionsBucket, jobActionKey(run.TenantID, run.ID, c.Sequence), &action)
 	saveJobRun(s, &before, run)
@@ -519,7 +572,7 @@ func releaseJobResources(tx *bbolt.Tx, s *jobChanges, run *JobRun, at time.Time,
 		// separately report a confirmed cancellation without local intent.
 		// Preserve the established exclusive-resource release contract.
 		uncertain := status == JobUnknown || run.CancelRequested && run.ActionCount > 0
-		release := quiescent && (resource.Spec.Capacity == 1 || !uncertain)
+		release := quiescent && (resource.Spec.Capacity == 1 && run.Reservation == nil || !uncertain)
 		resource.finishReservation(i, at, release)
 		s.put(jobResourcesBucket, id, resource)
 	}
@@ -648,6 +701,7 @@ func expireJob(tx *bbolt.Tx, s *jobChanges, cmd StateCommand, c ExpireJob, r *Jo
 	if err := releaseJobResources(tx, s, run, at, false, true, JobUnknown); err != nil {
 		return err
 	}
+	run.Reservation = nil
 	if run.PendingAction != nil && run.PendingAction.Status == EffectAuthorized {
 		action := *run.PendingAction
 		action.Status, action.FinishedAt, action.Error = EffectUnknown, at, "owner expired before a durable result"

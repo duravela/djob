@@ -155,6 +155,9 @@ func jobReceiptPayloadBytes(j *JobResult) uint64 {
 		if run.Dependency != nil {
 			size += uint64(len(run.Dependency.Result)) + uint64(len(run.Dependency.Error))
 		}
+		if r := run.Reservation; r != nil {
+			size += uint64(len(r.OperationID) + 8*len(r.Epochs))
+		}
 		action(run.PendingAction)
 	}
 	action(j.Action)

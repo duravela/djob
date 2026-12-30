@@ -37,7 +37,7 @@ roles and audit lookup. A job writer cannot change its own limits.
 
 ## Default budgets
 
-These are the v28 through v33 [defaults](../lifecycle.go). A platform operator can
+These are the v28 through v34 [defaults](../lifecycle.go). A platform operator can
 replace the complete policy. Individual limits are pinned at launch.
 Tenant ceilings apply to subsequent growth immediately. A lower ceiling
 does not evict an owner or erase a receipt.
@@ -109,12 +109,16 @@ The effective deadline is the earliest of the following applicable times.
 | Lifetime | Admission, including time spent queued | An authorized extension moves the expiry |
 | Idle | Admission or last recorded progress | A successful non-observation action, a changed checkpoint decision or consumption of a non-operation command |
 | Pause | First committed pause intent, including launch paused | Acknowledged resume clears the pause clock |
-| Resource hold | Claim with one or more resources | Verified release ends the hold. A new claim starts another hold |
+| Resource hold | Claim with one or more resources | Verified release ends the hold. Reattaching the same reservation preserves its clock |
 
 A lease renewal, read, queued event, pending poll, resume, handover or
 grant extension cannot reset idle time. A pause is charged from its
 request, even while the worker is settling an action. A pause that
-retains a device continues using the same hold clock. An operation that
+retains a device continues using the same hold clock. A detached
+[logical reservation](../handlers/OPERATIONS.md#worker-independent-reservations)
+returns running quota and keeps the held-resource charge, even while
+paused. A reattachment consumes a new attempt and uses the original
+hold deadline. An operation that
 legitimately needs eight hours of observation needs an idle allowance
 covering that wait. Set its handler deadline earlier than the engine
 deadline if the provider requires an explicit cancellation or final check.
@@ -283,7 +287,9 @@ under quota pressure and leaves prior notifications intact.
    [pool or maintenance command](../../../pkg/server/RESOURCE_CAPACITY.md)
    activates format 25 (v32), even on rejection or receipt replay. A
    [resource rate change](../../../pkg/server/RESOURCE_RATES.md) likewise
-   activates format 26 (v33). This
+   activates format 26 (v33). A definition containing the reservation
+   option or a reservation wait can activate format 27 (v34) on the same
+   terms. Upgrade workers before enabling the new mode. This
    preserves the original observation baseline for v31 runs. Update the
    console and strict JSON clients for the additive resource fields. Older binaries must
    stay off activated data. Upgrade independent workers as well for the

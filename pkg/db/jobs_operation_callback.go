@@ -28,7 +28,8 @@ func grantOperationCallback(tx *bbolt.Tx, run *JobRun, target djob.OperationCall
 		return err
 	}
 	deadline, ok := handlers.AcceptedOperationDeadline(*run, *submit, target.OperationID)
-	if !ok || !now.Before(deadline) || run.OwnerID != "" && !now.Before(run.LeaseUntil) {
+	if !ok || !run.Definition.ReservationProfile && handlers.HasReservationOption(run.Definition) ||
+		!now.Before(deadline) || run.OwnerID != "" && !now.Before(run.LeaseUntil) {
 		return reject("not_ready", "no active operation wait matches the submitted operation")
 	}
 	run.Control.Callback = &djob.OperationCallbackGrant{

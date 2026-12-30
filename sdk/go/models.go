@@ -20,6 +20,11 @@ type JobGroup struct {
 // contract depends on a wire protocol. Each launch snapshots the definition,
 // group policy, and binding, so configuration edits affect future runs only.
 type JobDefinition struct {
+	// ReservationProfile is assigned only by the controller when it accepts
+	// the reservation option. Keep older pinned definitions on their original
+	// contract, even if they contain unrecognized input. Never trust a client
+	// or a remote worker to set this marker.
+	ReservationProfile   bool `json:"-"`
 	TenantID             string
 	ID                   string
 	Revision             uint64
@@ -89,9 +94,19 @@ type JobAction struct {
 	SessionLost bool `json:",omitempty"`
 }
 
+// JobReservation binds a governed operation to one epoch per resource, in
+// JobRun.Resources order. OperationID comes from the successful submit receipt.
+// The reservation carries no authority to use a driver without a fresh claim.
+type JobReservation struct {
+	Epochs           []uint64
+	OperationID      string
+	CancelAuthorized bool
+}
+
 // State is logical application state. Sockets and driver sessions are local to
 // an attempt; persisting State never proves a remote device session survived.
 type JobRun struct {
+	Reservation       *JobReservation  `json:",omitempty"`
 	Lifecycle         *JobLifecycle    `json:",omitempty"`
 	Control           *JobControlState `json:",omitempty"`
 	Dependency        *JobDependency   `json:",omitempty"`
@@ -164,6 +179,9 @@ const (
 	// JobWaitRelease closes the attempt after driver quiescence. The next
 	// claim must acquire the full resource set and create a fresh session.
 	JobWaitRelease JobDecisionKind = "wait-release"
+	// JobWaitReserve returns the worker after verified driver cleanup while
+	// retaining pooled capacity for an accepted operation.
+	JobWaitReserve JobDecisionKind = "wait-reserve"
 	JobWait        JobDecisionKind = "wait"
 	JobComplete    JobDecisionKind = "complete"
 )

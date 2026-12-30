@@ -120,7 +120,7 @@ func lifecycleDispatchCapacity(tx *bbolt.Tx, run *JobRun) (bool, error) {
 	return !l.Stopped && !l.Elapsed && run.AttemptCount < l.Policy.MaxAttempts &&
 		claimFits(run, l.HistoryBytes, l.Policy.MaxHistoryBytes) &&
 		u.HistoryBytes <= p.MaxTenantHistoryBytes && charge <= p.MaxTenantHistoryBytes-u.HistoryBytes &&
-		u.Running < p.MaxRunning && (len(run.Resources) == 0 || u.HeldResources < p.MaxHeldResources && uint64(len(run.Resources)) <= p.MaxHeldResources-u.HeldResources), nil
+		u.Running < p.MaxRunning && (run.Reservation != nil || len(run.Resources) == 0 || u.HeldResources < p.MaxHeldResources && uint64(len(run.Resources)) <= p.MaxHeldResources-u.HeldResources), nil
 }
 
 // The ready index includes jobs waiting for a shared device. Check grants,
@@ -128,6 +128,10 @@ func lifecycleDispatchCapacity(tx *bbolt.Tx, run *JobRun) (bool, error) {
 // Nothing is reserved here. claimJob repeats every authoritative check.
 func dispatchResourcesAvailable(tx *bbolt.Tx, run *JobRun, observed time.Time, retryAt *time.Time) (bool, error) {
 	var eligibleAt time.Time
+	reserving := reservesPool(run)
+	if reserving && (run.Lifecycle == nil || len(run.Resources) == 0) {
+		return false, nil
+	}
 	for _, id := range run.Resources {
 		resource, err := grantedJobResource(tx, run.TenantID, id)
 		if err != nil {
@@ -137,7 +141,14 @@ func dispatchResourcesAvailable(tx *bbolt.Tx, run *JobRun, observed time.Time, r
 			}
 			return false, err
 		}
-		if !resource.CanClaim() || observed.Before(resource.LastTransition) || observed.Before(resource.MaintenanceChangedAt) {
+		if run.Reservation != nil {
+			i := detachedSlot(resource, run)
+			if i < 0 || observed.Before(resource.reservations()[i].LastTransition) {
+				return false, nil
+			}
+			continue
+		}
+		if reserving && !logicalPool(resource) || !resource.CanClaim() || observed.Before(resource.LastTransition) || observed.Before(resource.MaintenanceChangedAt) {
 			return false, nil
 		}
 		eligibleAt = later(eligibleAt, resource.ClaimNextAt)

@@ -144,3 +144,25 @@ test('both rate gates explain congestion without rounding the observed eligibili
     assert.doesNotMatch(html, /#\/resources/);
   }
 });
+
+test('diagnostics distinguish this run’s detached reservation from active workers and other runs', () => {
+  const page = snapshot(), run = page.runs[0];
+  Object.assign(run, {status: 'waiting', gates: ['wait_event_or_timer'], resources: [
+    {id: 'single', granted: true, state: 'reserved', reserved: true, capacity: 1, in_use: 1},
+    {id: 'pool', granted: true, state: 'owned', reserved: true, capacity: 3, in_use: 2, maintenance: true, claim_next_at: now, action_next_at: now},
+    {id: 'other', granted: true, state: 'reserved', capacity: 1, in_use: 1},
+  ]});
+  const html = diagnosticDetail(check(page), operator);
+  assert.match(diagnosticList(page, operator), /No worker assigned · Capacity reserved/);
+  assert.equal(html.match(/Reserved by this run/g).length, 2);
+  assert.match(html, /No worker assigned/);
+  assert.match(html, /No worker lease/);
+  assert.match(html, /2 \/ 3 in use/);
+  assert.match(html, /Another reservation/);
+  assert.match(html, /Maintenance hold/);
+  assert.match(html, /Action eligibility/);
+  assert.doesNotMatch(html, /Claim eligibility|confirm physical quiescence|href="#\/resources/);
+  Object.assign(run.resources[0], {owner_tenant_id: tenant, owner_run_id: run.run_id});
+  assert.equal(diagnosticDetail(page, platform).match(/Reserved by this run/g).length, 2);
+  assert.throws(() => check(page));
+});

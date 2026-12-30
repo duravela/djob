@@ -143,6 +143,9 @@ func stateInventoryHeader(kind StateInventoryKind, key, raw []byte) (StateInvent
 			return 0, err
 		}
 		state, identity = string(h.State), validIdentity(h.Spec.ID) && string(key) == h.Spec.ID
+		if h.State == ResourceReserved {
+			state = InventoryOwned.String()
+		}
 	}
 	if identity {
 		for _, known := range kind.States() {

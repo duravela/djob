@@ -1,6 +1,6 @@
 # Durable external operations
 
-Use the `operation/1` handler from `handlers.Builtins()` for a single asynchronous operation, such as a report export. Each driver call occupies a worker only until its reply is recorded. The export can continue for hours between calls. A successful submission records acceptance. The run reaches `succeeded` only after a separate observation confirms the outcome.
+Use the `operation/1` handler from `handlers.Builtins()` for a single asynchronous operation, such as a report export. A resource-free operation can return the worker between calls. A resource-backed operation chooses how to wait under [Resource ownership](#resource-ownership). A successful submission records acceptance. The run reaches `succeeded` only after a separate observation confirms the outcome.
 
 ## Definition and binding
 
@@ -121,3 +121,93 @@ Inspect the known action evidence and verify the external outcome before resolvi
 ### Resource ownership
 
 A resource-free wait returns the worker and ends the attempt. A resource-backed run retains exclusion, its driver session and a renewing worker by default. Enable `release_on_wait` only when the held resource protects the short exchanges and the backend can continue safely without exclusivity. The worker must quiesce and close its driver before releasing the full claim. The next observation requires a new claim and a fresh driver. A cleanup failure preserves uncertainty and blocks unsafe reuse. Drivers responsible for long-lived physical operations must verify quiescence even when a run ends through cancellation or a failure.
+
+### Worker-independent reservations
+
+An export can occupy a provider slot for 15 minutes while only needing a
+worker for submission and status checks. Register the slot as a logical
+[resource](../../../pkg/server/RESOURCE_CAPACITY.md) with `duplex: none`,
+no channel and capacity one through 64. Grant it to each participating
+tenant. Reference the same resource ID in every participating binding.
+Provide a driver that can reconstruct the provider session from a fresh
+attempt and look up the operation by its stable ID. The built-in HTTP
+driver requires resource-free jobs. Use a resource-aware driver here.
+
+Register a new `operation/1` definition revision with the following
+decoded input. In the Jobs protobuf, `Definition.input` contains the
+encoded JSON bytes. HTTP protobuf JSON represents those bytes as base64.
+
+```json
+{
+  "payload": "cnVuIHJlcG9ydA==",
+  "timeout_ns": 900000000000,
+  "poll_interval_ns": 30000000000,
+  "reserve_on_wait": true
+}
+```
+
+The example polls every 30 seconds with a 15-minute operation deadline.
+Allow enough additional time in the lifecycle grant for the final
+provider observation, including any rate delay.
+
+| Mode with required resources | Between calls | Next observation |
+| --- | --- | --- |
+| Default | Keep the worker, driver session and allocation | Continue the same owned attempt |
+| `release_on_wait` | Close the driver and free every unit | Compete for new allocations and epochs |
+| `reserve_on_wait` | Close the driver and keep every logical unit charged to the run | Reattach the same epochs to a new attempt |
+
+The two flags are mutually exclusive. Reservation mode requires a
+lifecycle-governed run and at least one resource. Every effective resource
+must be logical, including those from the group and current phase. A bus,
+physical channel or live duplex session cannot be detached this way.
+
+1. The first claim takes the full set atomically. The driver reports a
+   pending submission with a stable provider ID. The controller checks
+   the recorded response, checkpoint, wake key and operation deadline.
+2. After driver quiescence and close, `JobWaitReserve` commits the wait
+   and ends the attempt. Each unit becomes `reserved` under its existing
+   epoch. The previous attempt ID records provenance. No worker lease or
+   authority to call the provider remains. Running quota is returned.
+3. A due timer or committed hint makes the run eligible. A new attempt
+   must pass current grant, worker, lifecycle, running and history checks
+   and match **every** retained allocation. The resource set is fixed.
+   An existing maintenance hold allows this operation to drain. Reattachment
+   consumes no new slot, epoch or claim credit. Each new driver action
+   still needs [action credit](../../../pkg/server/RESOURCE_RATES.md).
+4. The worker may poll, reconcile or request a policy-authorized
+   cancellation for the recorded ID. A pending observation can detach
+   again. No follow-up may resubmit. An accepted cancel request alone
+   cannot release capacity. The driver must confirm a terminal status by
+   polling or reconciliation. A rejected initial submit can finish as
+   failed without an accepted operation.
+
+A pause during a detached wait keeps the slot reserved. Pause and resume,
+restart, worker replacement and repeated pending observations do not
+restart the continuous hold clock. The default limit is 30 minutes.
+Each reattachment consumes an attempt. A withdrawn resource grant bars
+reattachment. The lifecycle deadline remains in effect while no worker
+is connected.
+
+**Recovery.** Local cancellation, lifecycle stop, lost ownership, a
+mismatched provider response or failed cleanup can leave an outstanding
+operation. Its units become `blocked` and remain charged, including
+singletons. Resolve an unknown run outcome separately. Verify external
+quiescence before resolving each blocked epoch. Neither callback delivery,
+a worker exit, nor reopening a maintenance hold proves that capacity is
+free. The backend remains responsible for the truth of driver reports
+and any external idempotency guarantee.
+
+**Upgrade.** Follow the [coordinated rollout](../conversation/LIFECYCLES.md#upgrade-and-recovery)
+and upgrade independent workers before opting in. The new decision uses
+the existing worker decision field. A definition containing the option
+or a reservation wait can activate command v34 and format 27 even if
+rejected or replayed. A stored pre-upgrade definition cannot acquire this
+behavior through reinterpretation. Publish a new revision and update
+pinned schedules explicitly.
+
+The [replacement-worker tests](../../../pkg/server/remote_worker_reservation_test.go)
+use separate SDK workers and real gRPC connections. The [restart test](../../../pkg/jobs/operation_reservation_test.go)
+combines held admission, action throttling, callbacks and multiple process
+reopens. The [state-machine tests](../../../pkg/db/job_reservations_test.go)
+cover mixed resources, partial-transfer refusal, cancellation, lifecycle
+expiry, snapshot restore, accounting and independent recovery.

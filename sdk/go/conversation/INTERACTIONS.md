@@ -157,6 +157,7 @@ racing quiescent release can commit its wait directly into the paused state.
 | --- | --- | --- |
 | Unowned ready or waiting | Checkpoint, original wake time and event key | Resume tests queued events, dependency and due time |
 | Running without a reservation | Known effects and checkpoint after cleanup | A fresh attempt can claim after resume |
+| Detached logical reservation | Original allocation and hold deadline, no worker lease | Resume and a matching wake permit a fresh attempt to reattach. Expiry blocks the retained units |
 | Live reserved session | Original worker, driver, lease and quotas | Resume continues the session. Expiry makes the outcome unknown and blocks resources |
 | Unconfirmed I/O | Existing authorization and lease | Wait for the result. Uncertainty requires reconciliation |
 
@@ -222,7 +223,8 @@ the reservation while a provider operation consumes constrained capacity.
 
 A claim always acquires the complete sorted union of the pinned definition,
 group and binding requirements plus current phase resources. A phase can
-replace its own extra requirements only at an unowned paused checkpoint.
+replace its own extra requirements only at an unowned paused checkpoint
+without a retained reservation.
 The union is bounded at 32 resources. Both selection and the actual claim
 check grants. Revocation or contention cannot leave a partial allocation.
 
@@ -233,6 +235,14 @@ quiesces and closes its driver before proposing the checkpoint. The engine
 then releases the entire reservation, ends the attempt and returns its
 concurrency slot atomically. Cleanup failure blocks reuse. If a callback
 is already queued, the next worker must still claim fresh epochs.
+
+Use [`reserve_on_wait`](../handlers/OPERATIONS.md#worker-independent-reservations)
+on a governed `operation/1` definition when a provider operation occupies
+a logical unit between short exchanges. The driver closes before the wait.
+The next worker must match the same allocation epochs, tenant and run.
+It must have a fresh attempt and current grants. This preserves the
+resource hold deadline and the original claim charge. Further calls
+remain subject to [action rates](../../../pkg/server/RESOURCE_RATES.md).
 
 For a controlled run, a spawned child or a release wait, a handler can
 consume one signal and wait again on the same key. Only another queued
@@ -325,8 +335,11 @@ before resuming traffic. The first v31 run command activates format 24,
 including ordinary launches and rejected commands that reach the state
 machine. The v27 control, v28 lifecycle, v29 recovery and v30 coordination
 records remain readable. Pool registration and maintenance can activate
-format 25 (v32). The Jobs protobuf adds resource fields and a maintenance
-mutation. Worker protocol versions are unchanged. Upgrade independent workers to enforce the final
+format 25 (v32). Rate policy changes can activate format 26 (v33) and
+reservation definitions or waits can activate format 27 (v34). The Jobs
+protobuf adds resource fields and platform mutations. Worker protocol
+versions are unchanged. Upgrade independent workers to recognize the
+reservation option and enforce the final
 [submission deadline check](../handlers/OPERATIONS.md#recovery-timers-and-exclusion).
 
 ## Executable checks

@@ -83,7 +83,11 @@ The engine checks current conditions again when it commits a claim.
 
 Each resource row includes numeric `capacity`, `in_use` (including
 `blocked`), and `blocked` counts, plus the `maintenance` flag. The
-`held` flag refers to this run's live allocation. A pool may still admit a
+`held` flag refers to this run's worker-owned allocation. The `reserved`
+flag marks a [detached unit](../../sdk/go/handlers/OPERATIONS.md#worker-independent-reservations)
+held by this run without a worker lease. It counts toward `in_use`.
+The original run can reattach even under a hold or with no free units.
+Only blocked epochs can be resolved manually. A pool may still admit a
 claim while some of its units are blocked. The platform resource record
 lists the owners and exact epochs for [individual recovery](RESOURCE_CAPACITY.md).
 Tenant diagnostics omit peer identities and maintenance reasons.

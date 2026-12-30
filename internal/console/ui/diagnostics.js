@@ -145,7 +145,7 @@ export function diagnosticList(page, identity, filter = 0, token = '') {
     const age = progressAge(r, now);
     return `<tr><th scope="row">${link('diagnostics', tenant, r.run_id, r.run_id)}<small>${e(r.definition_id)} · v${e(r.definition_revision)}</small></th>
       <td><span class="status ${e(r.status)}">${e(r.status)}</span></td>
-      <td>${e(titleFor(r.gates[0]))}<small>${r.owner_id ? 'Owner ' + e(r.owner_id) : 'No worker assigned'}</small></td>
+      <td>${e(titleFor(r.gates[0]))}<small>${r.owner_id ? 'Owner ' + e(r.owner_id) : 'No worker assigned'}${r.resources?.some(x => x.reserved) ? ' · Capacity reserved' : ''}</small></td>
       <td>${deadline(r, now)}</td><td>${age == null ? 'Unavailable' : e(duration(age)) + ' ago'}<small>Step ${e(r.step)}</small></td></tr>`;
   }).join('');
   return `${capacityPanel(page)}
@@ -161,18 +161,19 @@ function resourcePanel(r, identity) {
   if (!r.resources?.length) return '';
   const rows = r.resources.map(x => {
     const name = platform(identity) ? link('resources', r.tenant_id, x.id, x.id) : e(x.id);
-    let owner = x.held ? 'This run' : x.state === 'owned' ? 'Another reservation' : '—';
-    if (platform(identity) && x.owner_run_id && x.owner_tenant_id && !x.held) {
+    let owner = x.reserved ? 'Reserved by this run' : x.held ? 'This run' : ['owned', 'reserved'].includes(x.state) ? 'Another reservation' : '—';
+    if (platform(identity) && x.owner_run_id && x.owner_tenant_id && !x.held && !x.reserved) {
       owner = link('diagnostics', x.owner_tenant_id, x.owner_run_id, `${x.owner_tenant_id} / ${x.owner_run_id}`);
     }
     return `<tr><th scope="row">${name}</th><td>${x.granted ? 'Granted' : 'No grant'}</td>
       <td><span class="status ${e(x.state)}">${e(x.state)}</span>${x.gateway_busy ? ' · Gateway busy' : ''}${x.maintenance ? ' · Maintenance hold' : ''}
       ${x.capacity ? `<small>${e(x.in_use || 0)} / ${e(x.capacity)} in use · ${e(x.blocked || 0)} blocked</small>` : ''}
-      ${x.claim_next_at ? `<small>Claim eligibility ${e(x.claim_next_at)}</small>` : ''}
+      ${x.claim_next_at && !x.reserved ? `<small>Claim eligibility ${e(x.claim_next_at)}</small>` : ''}
       ${x.action_next_at ? `<small>Action eligibility ${e(x.action_next_at)}</small>` : ''}</td><td>${owner}</td></tr>`;
   }).join('');
   return `<section class="diag-section"><h2>Resource ownership</h2>
     <div class="table-scroll"><table aria-label="Resource ownership"><thead><tr><th>Resource</th><th>Access</th><th>State</th><th>Reservation</th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${r.resources.some(x => x.reserved) ? '<p class="notice">This run retains capacity without a worker or a worker lease. It resumes on its existing allocations.</p>' : ''}
     ${r.resources.some(x => x.state === 'blocked' || x.blocked > 0) ? '<p class="warning">Resolving a run does not release a blocked resource. A platform operator must confirm physical quiescence separately.</p>' : ''}</section>`;
 }
 
@@ -183,7 +184,7 @@ export function diagnosticDetail(page, identity) {
   const progress = r.gates.map(key => `<li><strong>${e(titleFor(key))}</strong><p>${e(Object.hasOwn(gates, key) ? gates[key][1] : 'Refresh and inspect the run history before acting.')}</p></li>`).join('');
   const execution = [
     ['Worker owner', e(r.owner_id || 'No worker assigned')],
-    ['Worker lease', time(r.lease_until)],
+    ['Worker lease', !r.lease_until && r.resources?.some(x => x.reserved) ? 'No worker lease' : time(r.lease_until)],
     ['Controller', r.controller ? `${e(r.controller)} · revision ${e(r.control_revision)}` : 'No designated controller'],
     ['Current attempt', e(r.attempt_id || 'None')],
     ['Handler', e(r.handler)], ['Pending action', e(r.pending_action_status || 'None')],

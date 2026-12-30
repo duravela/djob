@@ -75,7 +75,11 @@ func lifecycleProgress(j *JobCommand, old, run *JobRun) bool {
 
 // This is the same full run envelope used by lifecycleCharge on claim.
 func claimCharge(run *JobRun) uint64 {
-	return 8192 + jobReceiptPayloadBytes(&JobResult{Run: run})
+	n := 8192 + jobReceiptPayloadBytes(&JobResult{Run: run})
+	if run.Reservation == nil && reservesPool(run) {
+		n += uint64(len(run.Resources) * 8)
+	}
+	return n
 }
 
 // At exact capacity the claim would immediately lose execution permission.
@@ -118,7 +122,7 @@ func updateDeadlines(l *djob.JobLifecycle, run *JobRun, now time.Time, recovery 
 	} else {
 		l.PausedAt = time.Time{}
 	}
-	if run.OwnerID != "" && len(run.Resources) > 0 {
+	if (run.OwnerID != "" || run.Reservation != nil) && len(run.Resources) > 0 {
 		if l.HeldAt.IsZero() {
 			l.HeldAt = now
 		}
@@ -213,6 +217,8 @@ func lifecycleCounts(run *JobRun) djob.JobLifecycleUsage {
 	}
 	if run.OwnerID != "" {
 		u.Running = 1
+	}
+	if run.OwnerID != "" || run.Reservation != nil {
 		u.HeldResources = uint64(len(run.Resources))
 	}
 	if !run.Status.Terminal() && (pausePending(run) || run.Status == JobPaused) {

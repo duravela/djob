@@ -40,7 +40,7 @@ func linkJobDependency(tx *bbolt.Tx, s *jobChanges, at time.Time, run *JobRun, r
 	if req.RunID == run.ID {
 		return reject("dependency_cycle", "a run cannot wait for itself")
 	}
-	if run.OwnerID != "" || run.PendingAction != nil || run.CancelRequested || dependencyPending(run) ||
+	if run.OwnerID != "" || run.Reservation != nil || run.PendingAction != nil || run.CancelRequested || dependencyPending(run) ||
 		(run.Status != JobReady && run.Status != JobPaused && run.Status != JobWaiting) ||
 		!run.WakeAt.IsZero() || (run.WaitKey != "" && run.WaitKey != djob.DependencyWaitKey) {
 		return reject("not_ready", "dependency requires an unowned checkpoint without an outstanding wait or effect")

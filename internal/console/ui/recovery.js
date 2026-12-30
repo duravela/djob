@@ -20,6 +20,7 @@ function resourceSnapshot(record) {
 // Older controllers return the exclusive owner directly on the resource.
 // The epoch on a pool is a high-water mark, never a recovery target.
 export function resourceAllocations(resource) {
+  if ((resource.spec?.capacity ?? 1) === 1 && resource.state === 'reserved' && !resource.allocations?.length) return [resource];
   if (Array.isArray(resource.allocations)) return resource.allocations;
   return (resource.spec?.capacity ?? 1) === 1 && ['owned', 'blocked'].includes(resource.state) ? [resource] : [];
 }

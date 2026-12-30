@@ -176,7 +176,7 @@ func controlJob(tx *bbolt.Tx, s *jobChanges, command StateCommand, c ControlJob,
 }
 
 func selectJobPhase(tx *bbolt.Tx, run *JobRun, phase djob.JobPhase) error {
-	if run.OwnerID != "" || run.Status != JobPaused {
+	if run.OwnerID != "" || run.Reservation != nil || run.Status != JobPaused {
 		return reject("not_ready", "phase changes require an unowned paused checkpoint")
 	}
 	if !validIdentity(phase.Name) {
@@ -198,7 +198,7 @@ func selectJobPhase(tx *bbolt.Tx, run *JobRun, phase djob.JobPhase) error {
 	if err := validateResourceIDs(ids); err != nil {
 		return err
 	}
-	if err := checkJobGrants(tx, run.TenantID, ids); err != nil {
+	if err := checkRunResources(tx, run, ids); err != nil {
 		return err
 	}
 	phase.Resources = slices.Clone(phase.Resources)

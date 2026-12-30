@@ -93,6 +93,8 @@ A [persistent handle](sdk/go/conversation/README.md#reconnect-to-any-provisioned
 
 For example, a service submits an export and receives HTTP 202. The [operation handler](sdk/go/handlers/OPERATIONS.md) records the provider ID. Hours later a callback wakes the job and the driver checks the actual result. A job that protects a selected device keeps its reservation by default. A handler that can safely start a new session can explicitly quiesce and release at a wait.
 
+When an export consumes a provider slot between calls, enable [worker-independent reservations](sdk/go/handlers/OPERATIONS.md#worker-independent-reservations) on a governed `operation/1` job. The worker can exit after closing its driver. A [replacement worker](pkg/server/remote_worker_reservation_test.go) reconciles the original operation under the same logical allocation. The hold clock keeps running. Physical channels retain their existing session rules.
+
 Use [resumable waiting](sdk/go/conversation/README.md#resumable-waiting) to save a cursor, disconnect and check for changes on another controller. Each wait lasts at most five seconds and leaves the job's deadlines intact. For a controlled operation, [delegate a callback](sdk/go/handlers/OPERATIONS.md#delegating-an-operation-hint) to a tenant adapter with the dedicated `operation_hint` role after the provider confirms submission. The adapter can request a status check for that operation. Only the driver can establish its result.
 
 The [three-controller test](pkg/server/job_offline_test.go) disconnects the caller, stops the leader and puts a second tenant on the released resource. Duplicate notifications lead to one reconciliation after the resource becomes available. The returning caller reads the result using its saved cursor.
@@ -103,7 +105,7 @@ Use [AwaitResult](sdk/go/conversation/README.md#large-terminal-results) for larg
 
 Set [durable resource rates](pkg/server/RESOURCE_RATES.md) to limit new claims and action authorizations independently across tenants. Each admission spends credit atomically on every required resource. Limits survive restarts and leader changes.
 
-**Upgrade all controllers before resuming job traffic.** Run commands can activate database format 24 (v31). A capacity request above one or a maintenance command can activate format 25 (v32), even on rejection. Rate changes can activate format 26 (v33) on the same terms. Upgrade independent workers to enforce operation deadlines through driver setup. Ungoverned runs remain outside lifecycle accounting until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
+**Upgrade all controllers before resuming job traffic.** Run commands can activate database format 24 (v31). A capacity request above one or a maintenance command can activate format 25 (v32), even on rejection. Rate changes can activate format 26 (v33) on the same terms. A reservation definition or wait can activate format 27 (v34). Upgrade independent workers to recognize the new mode and enforce operation deadlines through driver setup. Ungoverned runs remain outside lifecycle accounting until explicitly adopted. Follow the [rollout sequence](sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery) before deploying.
 
 ## What survives a failure
 

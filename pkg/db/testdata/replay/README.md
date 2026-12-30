@@ -11,6 +11,7 @@ requires only these checked-in fixtures. A shallow checkout is sufficient.
 | `27b4030` | 30 | 23 | 34 |
 | `8c0927d` | 31 | 24 | 34 |
 | `f405984` | 32 | 24 | 34 |
+| `77b9c5c` | 33 | 24 | 34 |
 
 Each Base64 file contains a gzip-compressed Gob value. The original writer
 encoded the sparse Raft proposals and produced the snapshot, receipts,
@@ -51,7 +52,8 @@ for revision in \
     4a84f168d4b3efd02c723d6c1169ef83f61431ea \
     27b40302c8884db339cd460e389700fa0d9affba \
     8c0927d89085a2f3725453ffeda67dcc1cf82515 \
-    f405984ca64890f99cbeb09899aa2144b6b6ba39
+    f405984ca64890f99cbeb09899aa2144b6b6ba39 \
+    77b9c5c1a8a1d7337e9173b49ddee99cd56d83be
 do
     short="${revision:0:7}"
     mkdir "$tmp/$short"

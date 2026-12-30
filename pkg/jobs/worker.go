@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/duravela/djob/pkg/db"
+	"github.com/duravela/djob/sdk/go/handlers"
 )
 
 type Worker struct {
@@ -376,12 +377,25 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 		if !e.safe() {
 			return Result{Run: run}, ErrOwnershipLost
 		}
-		for range 2 {
+		// A concurrent cancellation may require retaining cancellation
+		// intent first, then recording uncertainty for an unsettled slot.
+		attempts := 2
+		if run.Reservation != nil {
+			attempts++
+		}
+		for range attempts {
 			result, err := e.advance(run, event, d, quiet, time.Time{})
 			if err == nil {
 				return Result{Run: result.Job.Run}, nil
 			}
 			var rejection *db.CommandRejection
+			if run.Reservation != nil && errors.As(err, &rejection) && rejection.Code == "effect_uncertain" && d.Status != db.JobUnknown {
+				// A mismatched terminal response cannot release the reserved
+				// provider slot. Retain the checkpoint for reconciliation.
+				d = Decision{Kind: db.JobComplete, Status: db.JobUnknown, State: run.State, Error: rejection.Message}
+				event = nil
+				continue
+			}
 			if !errors.As(err, &rejection) || rejection.Code != "cancel_requested" {
 				return Result{Run: run}, err
 			}
@@ -395,6 +409,15 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 			d.State, d.Status = run.State, db.JobCancelled
 		}
 		return Result{Run: run}, fmt.Errorf("cancellation prevented durable completion")
+	}
+	// Previously unknown configuration keys cannot opt old definitions
+	// into a different execution contract during a controller upgrade.
+	if run := claimed.Job.Run; !run.Definition.ReservationProfile && handlers.HasReservationOption(run.Definition) {
+		status := db.JobFailed
+		if run.ActionCount != 0 {
+			status = db.JobUnknown
+		}
+		return finish(run, Decision{Kind: db.JobComplete, Status: status, State: run.State, Error: "reservation mode requires a new definition revision"}, nil)
 	}
 	decisions := 0
 	var deferred deferredPoll
@@ -532,7 +555,7 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 			deferred = deferredPoll{step: run.Step, eventID: eventID, until: run.Lifecycle.NextPollAt}
 			continue
 		}
-		release := decision.Kind == db.JobWaitRelease
+		release := decision.Kind == db.JobWaitRelease || decision.Kind == db.JobWaitReserve
 		if (release || decision.Kind == db.JobWait && len(run.Resources) == 0) && driver != nil {
 			cleanupErr := w.cleanup(driver)
 			driver = nil
@@ -559,6 +582,10 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 					// evaluation rechecks cancellation, pause and deadlines.
 					deferred = deferAction(run, eventID, decision.Operation, rejection.RetryAt)
 					continue
+				case "effect_uncertain", "invalid", "not_quiescent", "not_ready":
+					if run.Reservation != nil {
+						return finish(run, Decision{Kind: db.JobComplete, State: run.State, Status: db.JobUnknown, Error: rejection.Message}, nil)
+					}
 				}
 			}
 			return Result{Run: run}, err
@@ -647,13 +674,15 @@ func (w *Worker) Execute(ctx context.Context, tenant, runID string) (result Resu
 }
 
 func (e *execution) advance(run *db.JobRun, event *db.JobEvent, d Decision, quiet bool, viewTime time.Time) (db.StateResult, error) {
-	if d.WaitFor < 0 || (d.WaitFor != 0 && ((d.Kind != db.JobWait && d.Kind != db.JobWaitRelease) || !d.WakeAt.IsZero())) {
+	if d.WaitFor < 0 || (d.WaitFor != 0 && ((d.Kind != db.JobWait && d.Kind != db.JobWaitRelease && d.Kind != db.JobWaitReserve) || !d.WakeAt.IsZero())) {
 		return db.StateResult{}, fmt.Errorf("relative wait duration must be positive and exclude an absolute deadline")
 	}
 	result, err := e.commit(func(at time.Time) db.JobCommand {
 		c := &db.AdvanceJob{JobOwner: e.owner, ExpectedStep: run.Step, Kind: d.Kind, State: d.State, Operation: d.Operation, Input: d.Input, WaitKey: d.WaitKey, WakeAt: d.WakeAt, Status: d.Status, Result: d.Result, Error: errorText(d.Error), Quiescent: quiet}
 		if d.Kind == db.JobWaitRelease {
 			c.Kind, c.ReleaseOnWait = db.JobWait, true
+		} else if d.Kind == db.JobWaitReserve {
+			c.Kind, c.ReserveOnWait = db.JobWait, true
 		}
 		if d.WaitFor != 0 {
 			c.WakeAt = at.Add(d.WaitFor)
@@ -676,6 +705,8 @@ func (e *execution) advance(run *db.JobRun, event *db.JobEvent, d Decision, quie
 // Keep controller context and dependency bookkeeping out of driver and
 // handler inputs. The notification itself travels in the normal event slot.
 func executionRun(run db.JobRun) db.JobRun {
+	run.Reservation = nil
+	run.Definition.ReservationProfile = false
 	run.Lifecycle = nil
 	run.Control, run.Dependency, run.Dependents, run.ParentID = nil, nil, nil, ""
 	return run

@@ -178,6 +178,8 @@ func (d *JobDiagnostic) observeResource(tx *bbolt.Tx, run *JobRun, id string, no
 	}
 	owner := res.AllocationFor(run)
 	r.Held = run.OwnerID != "" && owner != nil && owner.State == ResourceOwned
+	reserved := detachedSlot(res, run)
+	r.Reserved = reserved >= 0
 	if platform {
 		r.OwnerTenantID, r.OwnerRunID = res.TenantID, res.RunID
 	}
@@ -199,6 +201,10 @@ func (d *JobDiagnostic) observeResource(tx *bbolt.Tx, run *JobRun, id string, no
 		switch {
 		case !r.Granted:
 			d.gate("resource_denied")
+		case r.Reserved:
+			if now.Before(res.reservations()[reserved].LastTransition) {
+				d.gate("clock_behind")
+			}
 		case r.Maintenance:
 			d.gate("resource_maintenance")
 		case now.Before(res.ClaimNextAt):

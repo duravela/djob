@@ -88,7 +88,7 @@ func (r *JobResource) setReservations(slots []JobResourceAllocation, at time.Tim
 	r.Allocations = slots
 	r.State = ResourceAvailable
 	for _, a := range slots {
-		if a.State == ResourceOwned {
+		if a.State == ResourceOwned || a.State == ResourceReserved {
 			r.State = ResourceOwned
 			break
 		}

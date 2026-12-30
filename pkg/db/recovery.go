@@ -55,7 +55,7 @@ func (q *DB) ValidateRecoveryRelease() error {
 				case 2:
 					pending = state.State == string(ChannelOwned) || state.State == string(ChannelDraining)
 				case 3:
-					pending = state.State == string(ResourceOwned)
+					pending = state.State == string(ResourceOwned) || state.State == string(ResourceReserved)
 				case 4:
 					pending = !header.JobTriggerDefinition.Paused && !header.Completed
 				case 5:

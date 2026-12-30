@@ -798,6 +798,8 @@ func (d *workerDriver) Execute(ctx context.Context, action djob.Action) djob.Eff
 		return djob.Effect{Status: djob.EffectFailed, Error: "worker action expired before dispatch"}
 	}
 	publicRun := *run
+	publicRun.Reservation = nil
+	publicRun.Definition.ReservationProfile = false
 	publicRun.Lifecycle = nil
 	publicRun.Control, publicRun.Dependency, publicRun.Dependents, publicRun.ParentID = nil, nil, nil, ""
 	result, err := d.session.call(ctx, wire.Command{Kind: wire.Execute, Run: &publicRun, Action: &action, Gateways: gateways})

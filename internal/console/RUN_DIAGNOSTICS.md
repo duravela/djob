@@ -53,4 +53,9 @@ A blocked resource still needs a separate platform decision. Open **Resources** 
 
 ## Rollout
 
-Update all controllers, recovery tools and console instances together. Reading diagnostics does not change the database format. Pool and maintenance commands can activate format 25. [Resource rates](../../pkg/server/RESOURCE_RATES.md) can activate format 26. Check both the claim and action eligibility times when a resource has spare capacity. Only platform operators can edit the rate or clear it in Resources. Follow the [coordinated upgrade procedure](../../sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery).
+A `reserved` unit belongs to a run between attempts. It has no worker
+lease. Its previous attempt identifies the last holder. It still occupies
+capacity. A maintenance hold allows that run to drain. Only an independently
+blocked epoch is a recovery target. See [worker-independent reservations](../../sdk/go/handlers/OPERATIONS.md#worker-independent-reservations).
+
+Update all controllers, recovery tools and console instances together. Reading diagnostics does not change the database format. Pool and maintenance commands can activate format 25. [Resource rates](../../pkg/server/RESOURCE_RATES.md) can activate format 26. Reservation definitions and waits can activate format 27. Check both the claim and action eligibility times when a resource has spare capacity. Only platform operators can edit the rate or clear it in Resources. Follow the [coordinated upgrade procedure](../../sdk/go/conversation/LIFECYCLES.md#upgrade-and-recovery).

@@ -165,6 +165,9 @@ func applyStateCommand(tx *bbolt.Tx, command StateCommand, version uint32, obser
 			if version >= JobRateCommandVersion {
 				required = jobRateFormat
 			}
+			if version >= JobReservationCommandVersion {
+				required = jobReservationFormat
+			}
 			// Format 19 requires this bucket even for installations with no sessions.
 			if tx.Bucket(metadataBucket).Get(formatKey)[0] < 19 {
 				if _, err := tx.CreateBucketIfNotExists(oidcLogoutBucket); err != nil {
